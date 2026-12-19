@@ -2,6 +2,8 @@
 
 [![flutter](https://img.shields.io/badge/flutter-3.41.4-blue)](https://flutter.dev/)
 
+English | [简体中文](README_zhcn.md)
+
 > **Personal nightly fork** of [venera-app/venera-prime](https://github.com/venera-app/venera-prime) (which itself is an unofficial fork of Venera).
 >
 > This repository is primarily maintained for my own daily use, allowing me to iterate faster, test fixes, and ship small improvements without waiting for upstream releases. Useful changes and bug fixes will continue to be submitted back to the upstream repository via Pull Requests.
