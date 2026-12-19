@@ -2,6 +2,8 @@
 
 [![flutter](https://img.shields.io/badge/flutter-3.41.4-blue)](https://flutter.dev/)
 
+[English](README.md) | 简体中文
+
 > 本仓库是 [venera-app/venera-prime](https://github.com/venera-app/venera-prime) 的**个人自用 Nightly 分支**（`venera-prime` 本身是 Venera 的第三方非官方分支）。
 >
 > 这个版本主要用于我自己日常使用，方便更快地迭代、测试修复和合入小改进，而不用等待上游发版。有价值的改动和问题修复，我也会持续通过 Pull Request 提交回上游仓库。
