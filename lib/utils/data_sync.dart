@@ -219,7 +219,15 @@ class DataSync with ChangeNotifier {
     appdata.writeImplicitData();
   }
 
-  Future<Res<bool>> uploadData({bool force = false}) {
+  static bool isRemoteNewerError(String? message) =>
+      message != null && message.startsWith(remoteNewerPrefix);
+
+  static const String remoteNewerPrefix = 'REMOTE_BACKUP_NEWER:';
+
+  Future<Res<bool>> uploadData({
+    bool force = false,
+    bool allowOverwriteNewer = false,
+  }) {
     // Gate every automatic caller before exporting, incrementing dataVersion,
     // notifying listeners, or retaining a pending task.
     if (!force && !isEnabled) return Future.value(const Res(true));
@@ -239,7 +247,10 @@ class DataSync with ChangeNotifier {
       unawaited(_runPendingUpload(completion));
       return completion.future;
     }
-    return _uploadDataNow();
+    return _uploadDataNow(
+      force: force,
+      allowOverwriteNewer: allowOverwriteNewer,
+    );
   }
 
   Future<void> _runPendingUpload(Completer<Res<bool>> completion) async {
@@ -260,7 +271,10 @@ class DataSync with ChangeNotifier {
     }
   }
 
-  Future<Res<bool>> _uploadDataNow() async {
+  Future<Res<bool>> _uploadDataNow({
+    bool force = false,
+    bool allowOverwriteNewer = false,
+  }) async {
     _isUploading = true;
     _lastError = null;
     final task = BackgroundTasks.instance.start(
@@ -300,6 +314,30 @@ class DataSync with ChangeNotifier {
               (e) => e.isDir != true && e.name?.endsWith('.venera') == true,
             )
             .toList();
+        int? maxRemoteVersion;
+        for (final file in files) {
+          final match = _backupNamePattern.firstMatch(file.name!);
+          final remoteVersion = int.tryParse(match?[2] ?? '');
+          if (remoteVersion != null &&
+              (maxRemoteVersion == null || remoteVersion > maxRemoteVersion)) {
+            maxRemoteVersion = remoteVersion;
+          }
+        }
+        if (!allowOverwriteNewer &&
+            maxRemoteVersion != null &&
+            maxRemoteVersion > previousVersion) {
+          final msg =
+              '${remoteNewerPrefix}v$maxRemoteVersion > local v$previousVersion';
+          Log.warning(
+            'Upload Data',
+            'Blocked upload because remote backup is newer ($msg).',
+          );
+          if (force) {
+            _lastError = msg;
+            return Res.error(msg);
+          }
+          return const Res(true);
+        }
         uploadingVersion = nextBackupVersion(
           previousVersion,
           files.map((file) => file.name!),

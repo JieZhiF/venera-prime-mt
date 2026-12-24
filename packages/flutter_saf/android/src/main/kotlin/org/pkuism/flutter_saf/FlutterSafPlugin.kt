@@ -337,7 +337,7 @@ class SAFPathWrapper(private val myContext: Context) {
         for ((parentRel, name) in dirsToCreate) {
           if (job.cancelled.get()) return@Thread
           val parentUri = dirUris[parentRel]!!
-          val created = createDir(parentUri, name)
+          val created = child(parentUri, name) ?: createDir(parentUri, name)
             ?: throw IOException("Failed to create directory: $name")
           val childRel = if (parentRel.isEmpty()) name else "$parentRel/$name"
           dirUris[childRel] = created

@@ -9,6 +9,18 @@ rootProject.buildDir = "../build"
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
+subprojects { project ->
+    def alignNdk = {
+        if (project.hasProperty("android")) {
+            project.android.ndkVersion = "28.0.13004108"
+        }
+    }
+    if (project.state.executed) {
+        alignNdk()
+    } else {
+        project.afterEvaluate { alignNdk() }
+    }
+}
 subprojects {
     project.evaluationDependsOn(":app")
 }

@@ -49,9 +49,9 @@ android {
     splits{
         abi {
             reset()
-            include 'armeabi-v7a', 'arm64-v8a', 'x86_64'
+            include 'arm64-v8a'
             enable true
-            universalApk true
+            universalApk false
         }
     }
 
@@ -84,8 +84,8 @@ android {
 
     defaultConfig {
         manifestPlaceholders["primeTestDocumentsEnabled"] = integrationTestBuild ? "true" : "false"
-        manifestPlaceholders["primeAppLabel"] = integrationTestBuild ? "Venera Prime Test" : "Venera Prime"
-        applicationId = integrationTestBuild ? "com.github.wgh136.venera.prime.integrationtest" : "com.github.wgh136.venera.prime"
+        manifestPlaceholders["primeAppLabel"] = integrationTestBuild ? "Venera Prime Test" : "Venera Prime MT"
+        applicationId = integrationTestBuild ? "com.github.wgh136.venera.prime.integrationtest" : "com.github.wgh136.venera.prime.mt"
         // You can update the following values to match your application needs.
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
         minSdk = flutter.minSdkVersion
@@ -98,17 +98,13 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            ndk {
-                abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
-            }
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
             }
         }
         debug {
-            ndk {
-                abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
-            }
             signingConfig signingConfigs.debug
         }
     }

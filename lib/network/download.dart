@@ -10,6 +10,7 @@ import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/background_tasks.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/comic_type.dart';
+import 'package:venera/foundation/download_debug_stats.dart';
 import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/res.dart';
@@ -23,9 +24,79 @@ import 'package:venera/utils/archive_security.dart';
 import 'file_downloader.dart';
 import 'download_page.dart';
 
+enum DownloadFailureKind { comicInfo, cover, imageList, page, finalize }
+
+/// Persisted download failure item without image URLs.
+class DownloadFailure {
+  const DownloadFailure({
+    required this.kind,
+    this.chapterId,
+    this.chapterTitle,
+    this.pageIndex,
+    required this.message,
+  });
+
+  final DownloadFailureKind kind;
+  final String? chapterId;
+  final String? chapterTitle;
+  final int? pageIndex;
+  final String message;
+
+  static String sanitizeMessage(Object error) {
+    final cleaned = error.toString().replaceAll(
+      RegExp(r'https?://\S+', caseSensitive: false),
+      '<url>',
+    );
+    return cleaned.length > 500 ? '${cleaned.substring(0, 500)}...' : cleaned;
+  }
+
+  String get displayTarget {
+    final chapter = (chapterTitle != null && chapterTitle!.isNotEmpty)
+        ? chapterTitle!
+        : (chapterId != null && chapterId!.isNotEmpty ? chapterId! : '');
+    if (pageIndex != null) {
+      return chapter.isEmpty
+          ? 'P${pageIndex! + 1}'
+          : '$chapter · P${pageIndex! + 1}';
+    }
+    return chapter.isEmpty ? kind.name : chapter;
+  }
+
+  bool matches(DownloadFailure other) =>
+      kind == other.kind &&
+      chapterId == other.chapterId &&
+      pageIndex == other.pageIndex;
+
+  Map<String, dynamic> toJson() => {
+    'kind': kind.name,
+    if (chapterId != null) 'chapterId': chapterId,
+    if (chapterTitle != null) 'chapterTitle': chapterTitle,
+    if (pageIndex != null) 'pageIndex': pageIndex,
+    'message': sanitizeMessage(message),
+  };
+
+  static DownloadFailure? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final kindName = raw['kind'] as String?;
+    final kind = DownloadFailureKind.values
+        .where((value) => value.name == kindName)
+        .firstOrNull;
+    if (kind == null) return null;
+    final page = raw['pageIndex'];
+    return DownloadFailure(
+      kind: kind,
+      chapterId: raw['chapterId'] as String?,
+      chapterTitle: raw['chapterTitle'] as String?,
+      pageIndex: page is num ? page.toInt() : null,
+      message: sanitizeMessage(raw['message'] ?? ''),
+    );
+  }
+}
+
 abstract class DownloadTask with ChangeNotifier {
   Future<void>? _activeRun;
   bool _resumeRequested = false;
+  bool _manualPaused = false;
 
   /// Includes final library/queue persistence, even after the row disappears.
   Future<void> get settled => _activeRun ?? Future<void>.value();
@@ -124,6 +195,41 @@ abstract class DownloadTask with ChangeNotifier {
 
   bool get isPaused;
 
+  bool get isRunning => !isPaused;
+
+  bool get isManuallyPaused => _manualPaused;
+
+  bool get isBlocked => isError || _manualPaused;
+
+  void setManualPause(bool value) {
+    if (_manualPaused == value) return;
+    _manualPaused = value;
+    notifyListeners();
+  }
+
+  void clearManualPause() => setManualPause(false);
+
+  void pauseManually() {
+    setManualPause(true);
+    pause();
+  }
+
+  /// Optional chapter-level progress text for the download queue page.
+  String? get currentChapterLabel => null;
+
+  /// Persisted failure details for item-level retry.
+  List<DownloadFailure> get failures => const [];
+
+  void retryFailure(DownloadFailure failure) =>
+      LocalManager().startTaskManually(this);
+
+  void retryChapter(String chapterId) => LocalManager().startTaskManually(this);
+
+  void retryAllFailures() => LocalManager().startTaskManually(this);
+
+  /// Source identifier used for per-source serialization in the queue.
+  String get sourceKey;
+
   /// bytes per second
   int get speed;
 
@@ -199,7 +305,13 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   ComicDetails? comic;
 
   /// chapters to download. If null, all chapters will be downloaded.
-  final List<String>? chapters;
+  List<String>? _chapters;
+
+  List<String>? get chapters =>
+      _chapters == null ? null : List.unmodifiable(_chapters!);
+
+  @override
+  String get sourceKey => source.key;
 
   @override
   String get id => comicId;
@@ -212,6 +324,149 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   bool _createdDownloadDirectory = false;
   String? _ownerToken;
   bool _committing = false;
+  bool get isCommitting => _committing;
+
+  Future<void>? _pendingSafFlush;
+  Object? _safFlushError;
+  bool _safCopyCancelled = false;
+
+  Stopwatch? _chapterWatch;
+  DateTime? _chapterStartTime;
+  int _chapterDownloadedPages = 0;
+  int _chapterDownloadedBytes = 0;
+  int _chapterRetryCount = 0;
+  int _chapterSkippedCount = 0;
+  double _chapterPeakBytesPerSec = 0;
+  final List<double> _chapterPageWriteMs = [];
+  final Map<
+    String,
+    ({
+      DateTime startTime,
+      int downloadMs,
+      int pages,
+      int bytes,
+      double avgWriteMs,
+      double p90WriteMs,
+      double peakBps,
+      int retries,
+      int skipped,
+    })
+  >
+  _pendingChapterMetrics = {};
+
+  void _resetChapterMetrics() {
+    _chapterStartTime = DateTime.now();
+    _chapterWatch = Stopwatch()..start();
+    _chapterDownloadedPages = 0;
+    _chapterDownloadedBytes = 0;
+    _chapterRetryCount = 0;
+    _chapterSkippedCount = 0;
+    _chapterPeakBytesPerSec = 0;
+    _chapterPageWriteMs.clear();
+  }
+
+  void _recordPageMetric(int bytes, double writeMs) {
+    _chapterDownloadedPages++;
+    _chapterDownloadedBytes += bytes;
+    _chapterPageWriteMs.add(writeMs);
+    final spd = currentSpeed.toDouble();
+    if (spd > _chapterPeakBytesPerSec) {
+      _chapterPeakBytesPerSec = spd;
+    }
+  }
+
+  void _finalizeChapterDownloadMetric(String chapterId, {required bool staged}) {
+    _chapterWatch?.stop();
+    if (_chapterDownloadedPages <= 0) return;
+    final downloadMs = _chapterWatch?.elapsedMilliseconds ?? 0;
+    final avgWriteMs = _chapterPageWriteMs.isEmpty
+        ? 0.0
+        : _chapterPageWriteMs.reduce((a, b) => a + b) /
+              _chapterPageWriteMs.length;
+    final p90WriteMs = DownloadDebugStats.percentile(_chapterPageWriteMs, 0.9);
+    final startTime = _chapterStartTime ?? DateTime.now();
+    if (staged) {
+      _pendingChapterMetrics[chapterId] = (
+        startTime: startTime,
+        downloadMs: downloadMs,
+        pages: _chapterDownloadedPages,
+        bytes: _chapterDownloadedBytes,
+        avgWriteMs: avgWriteMs,
+        p90WriteMs: p90WriteMs,
+        peakBps: _chapterPeakBytesPerSec,
+        retries: _chapterRetryCount,
+        skipped: _chapterSkippedCount,
+      );
+      return;
+    }
+    DownloadDebugStats.record(
+      ChapterDownloadMetric(
+        timestamp: DateTime.now(),
+        comicTitle: title,
+        chapterId: chapterId,
+        mode: _useSafStaging ? 'SAF-Staging' : 'NATIVE',
+        pageCount: _chapterDownloadedPages,
+        totalBytes: _chapterDownloadedBytes,
+        downloadDurationMs: downloadMs,
+        avgPageWriteMs: avgWriteMs,
+        p90PageWriteMs: p90WriteMs,
+        endToEndDurationMs: downloadMs,
+        peakBytesPerSec: _chapterPeakBytesPerSec,
+        retryCount: _chapterRetryCount,
+        skippedCount: _chapterSkippedCount,
+      ),
+    );
+  }
+
+  static const int _safBatchPageThreshold = 150;
+  static const int _safBatchByteThreshold = 60 * 1024 * 1024;
+
+  int _pendingBatchPages = 0;
+  int _pendingBatchBytes = 0;
+  int _pendingBatchDownloadMs = 0;
+  int _pendingBatchRetries = 0;
+  int _pendingBatchSkipped = 0;
+  double _pendingBatchPeakBps = 0;
+  final List<double> _pendingBatchWriteMs = [];
+  final List<String> _pendingBatchChapterIds = [];
+  DateTime? _pendingBatchStartTime;
+
+  void _resetBatchCounters() {
+    _pendingBatchPages = 0;
+    _pendingBatchBytes = 0;
+    _pendingBatchDownloadMs = 0;
+    _pendingBatchRetries = 0;
+    _pendingBatchSkipped = 0;
+    _pendingBatchPeakBps = 0;
+    _pendingBatchWriteMs.clear();
+    _pendingBatchChapterIds.clear();
+    _pendingBatchStartTime = null;
+  }
+
+  bool get _useSafStaging =>
+      App.isAndroid && path != null && path!.startsWith('android://');
+
+  String get _stagingRootPath => FilePath.join(
+    App.cachePath,
+    'saf_download_staging',
+    '${source.key.hashCode}_${sanitizeFileName(comicId)}',
+  );
+
+  String get _stagingActivePath => FilePath.join(_stagingRootPath, 'active');
+
+  String get _stagingFlushingPath =>
+      FilePath.join(_stagingRootPath, 'flushing');
+
+  String _stagingChapterDirPath(String chapterId, {String? basePath}) {
+    final base = basePath ?? _stagingActivePath;
+    if (comic?.chapters == null || chapterId.isEmpty) {
+      return base;
+    }
+    return FilePath.join(
+      base,
+      LocalManager.getChapterDirectoryName(chapterId),
+    );
+  }
 
   Future<bool> _matchesDirectoryOwner(Directory dir) async {
     final file = dir.joinFile(_downloadInfoFileName);
@@ -227,9 +482,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     required this.source,
     required this.comicId,
     this.comic,
-    this.chapters,
+    List<String>? chapters,
     this.comicTitle,
-  });
+  }) : _chapters = chapters == null ? null : List<String>.from(chapters);
 
   final _createdFiles = <String>{};
   bool _cancelled = false;
@@ -246,6 +501,10 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   void cancel() {
     if (_cancelled || _committing) return;
     _cancelled = true;
+    _safCopyCancelled = true;
+    _prefetchGeneration++;
+    _activeImageListRequest = null;
+    _activeImageListChapterId = null;
     _requestBackgroundCancellation();
     _isRunning = false;
     stopRecorder();
@@ -255,7 +514,15 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   Future<void> _cancelAndClean() async {
     try {
       await _cancelPendingDownloads();
+      final pendingFlush = _pendingSafFlush;
+      if (pendingFlush != null) {
+        await pendingFlush;
+        _pendingSafFlush = null;
+      }
       await settled;
+      if (_useSafStaging) {
+        await Directory(_stagingRootPath).deleteIgnoreError(recursive: true);
+      }
       final root = path;
       final manager = LocalManager();
       if (root == null || !manager.isManagedPath(root)) return;
@@ -305,6 +572,10 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   @override
   void pause() {
     _resumeRequested = false;
+    _safCopyCancelled = true;
+    _prefetchGeneration++;
+    _activeImageListRequest = null;
+    _activeImageListChapterId = null;
     if (isPaused) {
       return;
     }
@@ -336,8 +607,255 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   String? _cover;
 
-  /// All images to download, key is chapter name
+  /// All loaded chapter image lists, key is chapter id ('' for single-chapter comics).
   Map<String, List<String>>? _images;
+
+  /// Ordered list of chapter IDs planned for this download task.
+  List<String> _plannedChapterIds = [];
+
+  /// Known page counts per chapter ID (persisted across restarts).
+  Map<String, int> _chapterPageCounts = {};
+
+  /// Persisted failure items without image URLs.
+  final List<DownloadFailure> _failures = [];
+
+  int _prefetchGeneration = 0;
+  Future<Res<List<String>>>? _activeImageListRequest;
+  String? _activeImageListChapterId;
+
+  String? _currentChapterId;
+  int _currentChapterOrder = 0;
+  int _currentChapterDownloaded = 0;
+  int _currentChapterTotal = 0;
+
+  List<String> get plannedChapterIds => List.unmodifiable(_plannedChapterIds);
+
+  Map<String, int> get chapterPageCounts =>
+      Map.unmodifiable(_chapterPageCounts);
+
+  @override
+  List<DownloadFailure> get failures => List.unmodifiable(_failures);
+
+  @override
+  String? get currentChapterLabel {
+    if (_plannedChapterIds.isEmpty || _currentChapterOrder <= 0) return null;
+    final chapterTitle = _currentChapterId == null
+        ? null
+        : _chapterTitleFor(_currentChapterId!);
+    final prefix = 'Ch $_currentChapterOrder/${_plannedChapterIds.length}';
+    final label = chapterTitle != null && chapterTitle.isNotEmpty
+        ? '$prefix · $chapterTitle'
+        : prefix;
+    return _currentChapterTotal > 0
+        ? '$label ($_currentChapterDownloaded/$_currentChapterTotal)'
+        : label;
+  }
+
+  String? _chapterTitleFor(String chapterId) {
+    final chapters = comic?.chapters;
+    if (chapters == null) return null;
+    final idx = chapters.ids.toList().indexOf(chapterId);
+    if (idx < 0) return null;
+    return chapters.titles.elementAtOrNull(idx);
+  }
+
+  void _recordFailure(DownloadFailure failure) {
+    final index = _failures.indexWhere((item) => item.matches(failure));
+    if (index >= 0) {
+      _failures[index] = failure;
+    } else {
+      _failures.add(failure);
+    }
+    LocalManager().scheduleCurrentDownloadingTasksSave();
+    notifyListeners();
+  }
+
+  void _removeFailureWhere(bool Function(DownloadFailure) test) {
+    final before = _failures.length;
+    _failures.removeWhere(test);
+    if (_failures.length != before) {
+      LocalManager().scheduleCurrentDownloadingTasksSave();
+      notifyListeners();
+    }
+  }
+
+  Future<void> _deleteErrorMarkersForPages(
+    String chapterId,
+    Iterable<int> pageIndexes,
+  ) async {
+    final root = path;
+    if (root == null || !LocalManager().isManagedPath(root)) return;
+    final dirPath = comic?.chapters == null || chapterId.isEmpty
+        ? root
+        : _chapterDirectoryPath(chapterId);
+    for (final pageIndex in pageIndexes) {
+      try {
+        await (await openFileAsync(
+          FilePath.join(dirPath, '.$pageIndex.error.txt'),
+        )).deleteIgnoreError();
+        await (await openFileAsync(
+          FilePath.join(dirPath, '$pageIndex.png'),
+        )).deleteIgnoreError();
+        if (_useSafStaging) {
+          final stgDirPath = _stagingChapterDirPath(chapterId);
+          await File(
+            FilePath.join(stgDirPath, '.$pageIndex.error.txt'),
+          ).deleteIgnoreError();
+          await File(
+            FilePath.join(stgDirPath, '$pageIndex.png'),
+          ).deleteIgnoreError();
+        }
+      } catch (_) {}
+      _failedPageIndexes[dirPath]?.remove(pageIndex);
+    }
+  }
+
+  @override
+  void retryFailure(DownloadFailure failure) {
+    if (failure.kind == DownloadFailureKind.page &&
+        failure.chapterId != null &&
+        failure.pageIndex != null) {
+      retryPage(failure.chapterId!, failure.pageIndex!);
+      return;
+    }
+    if (failure.kind == DownloadFailureKind.imageList &&
+        failure.chapterId != null) {
+      retryChapter(failure.chapterId!);
+      return;
+    }
+    _removeFailureWhere((item) => item.matches(failure));
+    _isError = false;
+    _manualPaused = false;
+    LocalManager().saveCurrentDownloadingTasks();
+    LocalManager().startTaskManually(this);
+  }
+
+  void retryPage(String chapterId, int pageIndex) {
+    _removeFailureWhere(
+      (item) =>
+          item.kind == DownloadFailureKind.page &&
+          item.chapterId == chapterId &&
+          item.pageIndex == pageIndex,
+    );
+    _isError = false;
+    _manualPaused = false;
+    unawaited(
+      _deleteErrorMarkersForPages(chapterId, [pageIndex]).whenComplete(() {
+        LocalManager().saveCurrentDownloadingTasks();
+        LocalManager().startTaskManually(this);
+      }),
+    );
+  }
+
+  @override
+  void retryChapter(String chapterId) {
+    final failedPages = _failures
+        .where(
+          (item) =>
+              item.kind == DownloadFailureKind.page &&
+              item.chapterId == chapterId &&
+              item.pageIndex != null,
+        )
+        .map((item) => item.pageIndex!)
+        .toList();
+    final needsImageListReload = _failures.any(
+      (item) =>
+          item.kind == DownloadFailureKind.imageList &&
+          item.chapterId == chapterId,
+    );
+    _removeFailureWhere((item) => item.chapterId == chapterId);
+    if (needsImageListReload) {
+      _images?.remove(chapterId);
+      _chapterPageCounts.remove(chapterId);
+      _refreshTotalCount();
+    }
+    _isError = false;
+    _manualPaused = false;
+    unawaited(
+      _deleteErrorMarkersForPages(chapterId, failedPages).whenComplete(() {
+        LocalManager().saveCurrentDownloadingTasks();
+        LocalManager().startTaskManually(this);
+      }),
+    );
+  }
+
+  @override
+  void retryAllFailures() {
+    final byChapter = <String, List<int>>{};
+    for (final failure in _failures) {
+      if (failure.kind == DownloadFailureKind.page &&
+          failure.chapterId != null &&
+          failure.pageIndex != null) {
+        (byChapter[failure.chapterId!] ??= []).add(failure.pageIndex!);
+      }
+      if (failure.kind == DownloadFailureKind.imageList &&
+          failure.chapterId != null) {
+        _images?.remove(failure.chapterId!);
+        _chapterPageCounts.remove(failure.chapterId!);
+      }
+    }
+    _failures.clear();
+    _refreshTotalCount();
+    _isError = false;
+    _manualPaused = false;
+    unawaited(() async {
+      for (final entry in byChapter.entries) {
+        await _deleteErrorMarkersForPages(entry.key, entry.value);
+      }
+      await LocalManager().saveCurrentDownloadingTasks();
+      LocalManager().startTaskManually(this);
+    }());
+  }
+
+  /// Appends additional chapter IDs to an existing task without interrupting
+  /// the chapter currently being downloaded. Returns the number of newly added
+  /// chapters.
+  int appendChapters(
+    List<String> newChapterIds, {
+    ComicDetails? comicDetails,
+  }) {
+    if (_cancelled || _committing || _chapters == null) return 0;
+    if (comic == null && comicDetails != null) {
+      comic = comicDetails;
+    }
+    final existing = <String>{..._chapters!, ..._plannedChapterIds};
+    final additions = newChapterIds.where((id) => existing.add(id)).toList();
+    if (additions.isEmpty) return 0;
+
+    final orderedSourceIds = comic?.chapters?.ids.toList();
+    final merged = <String>[..._chapters!, ...additions];
+    if (orderedSourceIds != null && orderedSourceIds.isNotEmpty) {
+      final selectedSet = merged.toSet();
+      _chapters = [
+        for (final id in orderedSourceIds)
+          if (selectedSet.remove(id)) id,
+        ...selectedSet,
+      ];
+    } else {
+      _chapters = merged;
+    }
+
+    final plannedSet = <String>{
+      ..._chapters!,
+      ..._plannedChapterIds,
+      ...additions,
+    };
+    if (orderedSourceIds != null && orderedSourceIds.isNotEmpty) {
+      final remaining = Set<String>.from(plannedSet);
+      _plannedChapterIds = [
+        for (final id in orderedSourceIds)
+          if (remaining.remove(id)) id,
+        ...remaining,
+      ];
+    } else {
+      _plannedChapterIds = [..._plannedChapterIds, ...additions];
+    }
+
+    _refreshTotalCount();
+    LocalManager().saveCurrentDownloadingTasks();
+    notifyListeners();
+    return additions.length;
+  }
 
   /// Downloaded image count
   int _downloadedCount = 0;
@@ -348,7 +866,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   /// Current downloading image index
   int _index = 0;
 
-  /// Current downloading chapter, index of [_images]
+  /// Current downloading chapter index inside [_images] / [_plannedChapterIds]
   int _chapter = 0;
 
   int _skippedImageCount = 0;
@@ -396,7 +914,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   String _currentSaveDirectoryPath() {
     if (comic!.chapters != null) {
-      return _chapterDirectoryPath(_images!.keys.elementAt(_chapter));
+      final id = _currentChapterId ?? _images!.keys.elementAt(_chapter);
+      return _chapterDirectoryPath(id);
     }
     return path!;
   }
@@ -406,10 +925,34 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     if (comicChapters == null) {
       return;
     }
-    var selectedChapters = chapters?.toSet();
+    var selectedChapters = _chapters?.toSet();
     for (var chapterId in comicChapters.ids) {
       if (selectedChapters == null || selectedChapters.contains(chapterId)) {
         yield chapterId;
+      }
+    }
+  }
+
+  int get _prefetchWindow {
+    final value = appdata.settings['chapterPrefetchWindow'];
+    if (value is! num || !value.isFinite) return 1;
+    return value.toInt().clamp(1, 2);
+  }
+
+  void _syncPlannedChapterIds() {
+    if (comic?.chapters == null) {
+      _plannedChapterIds = const [''];
+      return;
+    }
+    final requested = _requestedChapterIds().toList();
+    if (_plannedChapterIds.isEmpty) {
+      _plannedChapterIds = requested;
+    } else {
+      final known = _plannedChapterIds.toSet();
+      for (final id in requested) {
+        if (known.add(id)) {
+          _plannedChapterIds.add(id);
+        }
       }
     }
   }
@@ -419,21 +962,136 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       return const [];
     }
     var images = _images;
-    return _requestedChapterIds()
-        .where((id) => images?[id]?.isNotEmpty != true)
-        .toList();
+    final list = _plannedChapterIds.isNotEmpty
+        ? _plannedChapterIds
+        : _requestedChapterIds().toList();
+    return list.where((id) => images?[id]?.isNotEmpty != true).toList();
   }
 
   void _refreshTotalCount() {
-    _totalCount =
-        _images?.values.fold<int>(
-          0,
-          (total, images) => total + images.length,
-        ) ??
-        0;
+    final keys = <String>{...?_images?.keys, ..._chapterPageCounts.keys};
+    var total = 0;
+    for (final key in keys) {
+      total += _images?[key]?.length ?? _chapterPageCounts[key] ?? 0;
+    }
+    _totalCount = total;
   }
 
-  Future<Map<String, Set<int>>> _scanChapters() async {
+  Future<Res<List<String>>> _loadChapterImages(
+    String chapterId,
+    int generation,
+  ) async {
+    final existing = _images?[chapterId];
+    if (existing != null && existing.isNotEmpty) {
+      _chapterPageCounts[chapterId] = existing.length;
+      return Res(existing);
+    }
+    while (_activeImageListRequest != null) {
+      final active = _activeImageListRequest!;
+      final sameChapter = _activeImageListChapterId == chapterId;
+      final res = await active;
+      if (generation != _prefetchGeneration || !_isRunning) {
+        return const Res.error('Canceled');
+      }
+      if (sameChapter) {
+        return res;
+      }
+      final loaded = _images?[chapterId];
+      if (loaded != null && loaded.isNotEmpty) {
+        return Res(loaded);
+      }
+    }
+    if (generation != _prefetchGeneration || !_isRunning) {
+      return const Res.error('Canceled');
+    }
+    final completer = Completer<Res<List<String>>>();
+    _activeImageListRequest = completer.future;
+    _activeImageListChapterId = chapterId;
+    try {
+      final res = await _runWithRetry(() async {
+        final r = await source.loadComicPages!(
+          comicId,
+          chapterId.isEmpty ? null : chapterId,
+        );
+        if (r.error) {
+          throw r.errorMessage!;
+        } else {
+          return r.data;
+        }
+      }, shouldContinue: () => _isRunning && generation == _prefetchGeneration);
+      if (generation != _prefetchGeneration || !_isRunning) {
+        const canceled = Res<List<String>>.error('Canceled');
+        completer.complete(canceled);
+        return canceled;
+      }
+      if (!res.error) {
+        _images ??= {};
+        _images![chapterId] = res.data;
+        _chapterPageCounts[chapterId] = res.data.length;
+        _refreshTotalCount();
+        _removeFailureWhere(
+          (item) =>
+              item.kind == DownloadFailureKind.imageList &&
+              item.chapterId == chapterId,
+        );
+        await LocalManager().saveCurrentDownloadingTasks();
+      } else {
+        _recordFailure(
+          DownloadFailure(
+            kind: DownloadFailureKind.imageList,
+            chapterId: chapterId,
+            chapterTitle: _chapterTitleFor(chapterId),
+            message: res.errorMessage ?? 'Failed to load image list',
+          ),
+        );
+      }
+      completer.complete(res);
+      return res;
+    } catch (e) {
+      final failed = Res<List<String>>.error(e.toString());
+      if (!completer.isCompleted) {
+        completer.complete(failed);
+      }
+      return failed;
+    } finally {
+      if (identical(_activeImageListRequest, completer.future)) {
+        _activeImageListRequest = null;
+        _activeImageListChapterId = null;
+      }
+    }
+  }
+
+  void _maybePrefetchNextChapter(int currentIndex, int generation) {
+    if (comic?.chapters == null ||
+        !_isRunning ||
+        generation != _prefetchGeneration ||
+        _activeImageListRequest != null) {
+      return;
+    }
+    final upper = (currentIndex + _prefetchWindow).clamp(
+      0,
+      _plannedChapterIds.length - 1,
+    );
+    for (var i = currentIndex + 1; i <= upper; i++) {
+      final nextId = _plannedChapterIds[i];
+      if (_images?[nextId]?.isNotEmpty == true) continue;
+      unawaited(
+        _loadChapterImages(nextId, generation).then((res) {
+          if (!res.error &&
+              _isRunning &&
+              generation == _prefetchGeneration &&
+              _activeImageListRequest == null) {
+            _maybePrefetchNextChapter(currentIndex, generation);
+          }
+        }),
+      );
+      return;
+    }
+  }
+
+  Future<Map<String, Set<int>>> _scanChapters({
+    bool includeStaging = true,
+  }) async {
     final result = <String, Set<int>>{};
     for (final entry in _images!.entries) {
       if (!_isRunning) break;
@@ -443,6 +1101,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       result[entry.key] = await _downloadedPageIndexes(
         dirPath,
         entry.value.length,
+        chapterId: entry.key,
+        includeStaging: includeStaging,
       );
     }
     return result;
@@ -465,12 +1125,16 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       await saveTo.create(recursive: true);
     }
     var file = await openFileAsync(FilePath.join(saveTo.path, "$index.png"));
-    await _recordNewFile(file);
+    if (!_useSafStaging) {
+      await _recordNewFile(file);
+    }
     await file.writeAsBytes(base64Decode(_skippedImagePlaceholderBase64));
     var errorFile = await openFileAsync(
       FilePath.join(saveTo.path, ".$index.error.txt"),
     );
-    await _recordNewFile(errorFile);
+    if (!_useSafStaging) {
+      await _recordNewFile(errorFile);
+    }
     await errorFile.writeAsBytes(utf8.encode(error.toString()));
     (_failedPageIndexes[saveTo.path] ??= {}).add(index);
     _skippedImageCount++;
@@ -479,7 +1143,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   final _existingSafPages = <String, Set<String>>{};
   final _failedPageIndexes = <String, Set<int>>{};
 
-  Future<Set<int>> _downloadedPageIndexes(
+  Future<(Set<int>, Set<int>)> _scanDirectoryPageStats(
     String directoryPath,
     int count,
   ) async {
@@ -517,7 +1181,304 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
     }
     _failedPageIndexes[directoryPath] = failed;
-    return indexes..removeAll(failed);
+    return (indexes, failed);
+  }
+
+  Future<Set<int>> _downloadedPageIndexes(
+    String directoryPath,
+    int count, {
+    String chapterId = '',
+    bool includeStaging = true,
+  }) async {
+    final (safIndexes, safFailed) = await _scanDirectoryPageStats(
+      directoryPath,
+      count,
+    );
+    if (!includeStaging ||
+        !_useSafStaging ||
+        !directoryPath.startsWith('android://')) {
+      return safIndexes..removeAll(safFailed);
+    }
+    final mergedIndexes = <int>{...safIndexes};
+    final mergedFailed = <int>{...safFailed};
+    for (final base in [_stagingFlushingPath, _stagingActivePath]) {
+      final stagingDirPath = _stagingChapterDirPath(chapterId, basePath: base);
+      if (!await Directory(stagingDirPath).exists()) continue;
+      final (stgIndexes, stgFailed) = await _scanDirectoryPageStats(
+        stagingDirPath,
+        count,
+      );
+      mergedIndexes.addAll(stgIndexes);
+      mergedFailed.removeAll(stgIndexes);
+      mergedFailed.addAll(stgFailed);
+    }
+    return mergedIndexes..removeAll(mergedFailed);
+  }
+
+  Future<bool> _hasStagingFiles(String stagingDirPath) async {
+    final dir = Directory(stagingDirPath);
+    if (!await dir.exists()) return false;
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is File) return true;
+      if (entity is Directory && await _hasStagingFiles(entity.path)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  int? _pageIndexFromName(String name) {
+    final marker = RegExp(r'^\.(\d+)\.error\.txt$').firstMatch(name);
+    if (marker != null) return int.tryParse(marker[1]!);
+    final dot = name.lastIndexOf('.');
+    return int.tryParse(dot < 0 ? name : name.substring(0, dot));
+  }
+
+  Future<void> _prepareStagingForSafCopy(
+    String stagingDirPath,
+    String safDirPath,
+  ) async {
+    final sizes = await const MethodChannel(
+      'flutter_saf/metadata',
+    ).invokeMapMethod<String, int>('fileSizes', safDirPath);
+    if (sizes == null) {
+      throw StateError('Missing SAF directory listing');
+    }
+    final existingNames = sizes.keys.toSet();
+    final safFailed = <int>{};
+    for (final name in existingNames) {
+      final marker = RegExp(r'^\.(\d+)\.error\.txt$').firstMatch(name);
+      if (marker != null) {
+        final idx = int.tryParse(marker[1]!);
+        if (idx != null) safFailed.add(idx);
+      }
+    }
+    final stagingDir = Directory(stagingDirPath);
+    if (!await stagingDir.exists()) return;
+    await for (final entity in stagingDir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.name;
+      final isMarker = RegExp(r'^\.(\d+)\.error\.txt$').hasMatch(name);
+      final pageIndex = _pageIndexFromName(name);
+      if (!isMarker && pageIndex != null && safFailed.contains(pageIndex)) {
+        // Remove old placeholder/error marker on SAF so copyDirectoryToSafNative
+        // does not create a renamed duplicate like "1 (1).jpg".
+        await (await openFileAsync(
+          FilePath.join(safDirPath, '.$pageIndex.error.txt'),
+        )).deleteIgnoreError();
+        await (await openFileAsync(
+          FilePath.join(safDirPath, '$pageIndex.png'),
+        )).deleteIgnoreError();
+        existingNames.remove('.$pageIndex.error.txt');
+        existingNames.remove('$pageIndex.png');
+        continue;
+      }
+      if (existingNames.contains(name)) {
+        final existingSize = sizes[name] ?? 0;
+        if (existingSize > 0 || isMarker) {
+          await entity.deleteIgnoreError();
+        } else {
+          await (await openFileAsync(
+            FilePath.join(safDirPath, name),
+          )).deleteIgnoreError();
+          existingNames.remove(name);
+        }
+      }
+    }
+  }
+
+  Future<void> _awaitPendingSafFlush() async {
+    final pending = _pendingSafFlush;
+    if (pending != null) {
+      await pending;
+      _pendingSafFlush = null;
+    }
+    final error = _safFlushError;
+    if (error != null) {
+      _safFlushError = null;
+      throw error;
+    }
+  }
+
+  Future<void> _prepareBatchStagingForSafCopy(
+    String batchDirPath,
+    String safRootPath,
+  ) async {
+    if (comic?.chapters == null) {
+      await _prepareStagingForSafCopy(batchDirPath, safRootPath);
+      return;
+    }
+    final safRoot = await openDirectoryAsync(safRootPath);
+    final existingSafDirs = <String>{};
+    if (await safRoot.exists()) {
+      await for (final entity in safRoot.list(followLinks: false)) {
+        if (entity is Directory) {
+          existingSafDirs.add(entity.name);
+        }
+      }
+    }
+    final batchDir = Directory(batchDirPath);
+    if (!await batchDir.exists()) return;
+    await for (final entity in batchDir.list(followLinks: false)) {
+      if (entity is! Directory) continue;
+      final chapterDirName = entity.name;
+      if (existingSafDirs.contains(chapterDirName)) {
+        final safChapterPath = FilePath.join(safRootPath, chapterDirName);
+        await _prepareStagingForSafCopy(entity.path, safChapterPath);
+        _existingSafPages.remove(safChapterPath);
+      }
+      if (!await _hasStagingFiles(entity.path)) {
+        await entity.deleteIgnoreError(recursive: true);
+      }
+    }
+  }
+
+  Future<void> _flushBatchDirToSaf(
+    String batchDirPath,
+    int generation, {
+    required String label,
+    required DateTime? startTime,
+    required int downloadMs,
+    required int pages,
+    required int bytes,
+    required double avgWriteMs,
+    required double p90WriteMs,
+    required double peakBps,
+    required int retries,
+    required int skipped,
+  }) async {
+    if (!_useSafStaging) return;
+    if (!await _hasStagingFiles(batchDirPath)) {
+      await Directory(batchDirPath).deleteIgnoreError(recursive: true);
+      return;
+    }
+    if (_safCopyCancelled || !_isRunning || generation != _prefetchGeneration) {
+      return;
+    }
+    final safRootPath = path!;
+    try {
+      final safRoot = await openDirectoryAsync(safRootPath);
+      if (!await safRoot.exists()) {
+        await safRoot.create(recursive: true);
+      }
+      await _prepareBatchStagingForSafCopy(batchDirPath, safRootPath);
+      if (!await _hasStagingFiles(batchDirPath)) {
+        await Directory(batchDirPath).deleteIgnoreError(recursive: true);
+        return;
+      }
+      var flushedBytes = 0;
+      final flushWatch = Stopwatch()..start();
+      await copyDirectoryToSafNative(
+        batchDirPath,
+        safRootPath,
+        concurrency: 8,
+        onProgress: (completedFiles, totalFiles, completedBytes, totalBytes) {
+          if (totalBytes > flushedBytes) {
+            flushedBytes = totalBytes;
+          }
+        },
+        isCancelled: () =>
+            _safCopyCancelled || !_isRunning || generation != _prefetchGeneration,
+      );
+      flushWatch.stop();
+      if (pages > 0 || flushedBytes > 0) {
+        final effectiveBytes = flushedBytes > 0 ? flushedBytes : bytes;
+        final e2eMs = startTime != null
+            ? DateTime.now().difference(startTime).inMilliseconds
+            : (downloadMs + flushWatch.elapsedMilliseconds);
+        DownloadDebugStats.record(
+          ChapterDownloadMetric(
+            timestamp: DateTime.now(),
+            comicTitle: title,
+            chapterId: label,
+            mode: 'SAF-Batch',
+            pageCount: pages,
+            totalBytes: effectiveBytes,
+            downloadDurationMs: downloadMs,
+            avgPageWriteMs: avgWriteMs,
+            p90PageWriteMs: p90WriteMs,
+            safFlushDurationMs: flushWatch.elapsedMilliseconds,
+            safFlushBytes: effectiveBytes,
+            safConcurrency: 8,
+            endToEndDurationMs: e2eMs,
+            peakBytesPerSec: peakBps,
+            retryCount: retries,
+            skippedCount: skipped,
+          ),
+        );
+      }
+      await Directory(batchDirPath).deleteIgnoreError(recursive: true);
+    } on CopyCancelledException {
+      // Keep staging batch directory so the next resume finishes copying it.
+    } catch (e, s) {
+      if (_safCopyCancelled || generation != _prefetchGeneration) return;
+      Log.error('Download', 'SAF batch flush failed for $label: $e', s);
+      _safFlushError = e;
+    }
+  }
+
+  Future<void> _rotateAndStartSafBatchFlush(int generation) async {
+    await _awaitPendingSafFlush();
+    if (!_isRunning || generation != _prefetchGeneration) return;
+    final activeDir = Directory(_stagingActivePath);
+    if (!await _hasStagingFiles(activeDir.path)) {
+      _resetBatchCounters();
+      return;
+    }
+    final flushingDir = Directory(_stagingFlushingPath);
+    if (await flushingDir.exists()) {
+      await _flushBatchDirToSaf(
+        flushingDir.path,
+        generation,
+        label: 'resume-flushing',
+        startTime: DateTime.now(),
+        downloadMs: 0,
+        pages: 0,
+        bytes: 0,
+        avgWriteMs: 0,
+        p90WriteMs: 0,
+        peakBps: 0,
+        retries: 0,
+        skipped: 0,
+      );
+      final error = _safFlushError;
+      if (error != null) {
+        _safFlushError = null;
+        throw error;
+      }
+      if (!_isRunning || generation != _prefetchGeneration) return;
+    }
+    await activeDir.rename(_stagingFlushingPath);
+    final label = _pendingBatchChapterIds.length > 1
+        ? 'batch ${_pendingBatchChapterIds.length}ch (${_pendingBatchChapterIds.first}..${_pendingBatchChapterIds.last})'
+        : (_pendingBatchChapterIds.firstOrNull ?? 'batch');
+    final avgWriteMs = _pendingBatchWriteMs.isEmpty
+        ? 0.0
+        : _pendingBatchWriteMs.reduce((a, b) => a + b) /
+              _pendingBatchWriteMs.length;
+    final p90WriteMs = DownloadDebugStats.percentile(_pendingBatchWriteMs, 0.9);
+    final startTime = _pendingBatchStartTime;
+    final downloadMs = _pendingBatchDownloadMs;
+    final pages = _pendingBatchPages;
+    final bytes = _pendingBatchBytes;
+    final peakBps = _pendingBatchPeakBps;
+    final retries = _pendingBatchRetries;
+    final skipped = _pendingBatchSkipped;
+    _resetBatchCounters();
+    _pendingSafFlush = _flushBatchDirToSaf(
+      _stagingFlushingPath,
+      generation,
+      label: label,
+      startTime: startTime,
+      downloadMs: downloadMs,
+      pages: pages,
+      bytes: bytes,
+      avgWriteMs: avgWriteMs,
+      p90WriteMs: p90WriteMs,
+      peakBps: peakBps,
+      retries: retries,
+      skipped: skipped,
+    );
   }
 
   List<String> _verifiedChapters = [];
@@ -540,7 +1501,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
       return null;
     }
-    var requestedChapters = _requestedChapterIds().toList();
+    var requestedChapters = _plannedChapterIds.isNotEmpty
+        ? _plannedChapterIds
+        : _requestedChapterIds().toList();
     if (requestedChapters.isEmpty) {
       return "Error: No chapters to download";
     }
@@ -564,11 +1527,18 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     return value.toInt().clamp(1, 32);
   }
 
-  void _scheduleTasks(Set<int> downloadedPages, Directory saveTo) {
-    if (!_isRunning || _chapter >= _images!.length) {
+  void _scheduleTasks(
+    String chapterId,
+    Set<int> downloadedPages,
+    Directory saveTo,
+  ) {
+    if (!_isRunning) {
       return;
     }
-    var images = _images![_images!.keys.elementAt(_chapter)]!;
+    var images = _images?[chapterId];
+    if (images == null) {
+      return;
+    }
     var downloading = 0;
     for (var i = _index; i < images.length; i++) {
       if (downloadedPages.contains(i)) {
@@ -587,7 +1557,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
       var task = _ImageDownloadWrapper(
         this,
-        _images!.keys.elementAt(_chapter),
+        chapterId,
         images[i],
         saveTo,
         i,
@@ -601,7 +1571,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
                 task.isComplete &&
                 scheduledChapter == _chapter &&
                 identical(tasks[i], task)) {
-              _scheduleTasks(downloadedPages, saveTo);
+              _scheduleTasks(chapterId, downloadedPages, saveTo);
             }
           })
           .catchError((Object error, StackTrace stack) {
@@ -620,11 +1590,25 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   Future<void> _resume() async {
     if (_isRunning) return;
     _isError = false;
+    _manualPaused = false;
+    _safCopyCancelled = false;
+    _safFlushError = null;
+    _resetBatchCounters();
+    _pendingChapterMetrics.clear();
     _message = "Resuming...";
     _isRunning = true;
+    final generation = ++_prefetchGeneration;
+    _activeImageListRequest = null;
+    _activeImageListChapterId = null;
     trackBackgroundTask();
     await _cancelPendingDownloads();
-    if (!_isRunning) return;
+    final previousFlush = _pendingSafFlush;
+    if (previousFlush != null) {
+      await previousFlush;
+      _pendingSafFlush = null;
+    }
+    _safFlushError = null;
+    if (!_isRunning || generation != _prefetchGeneration) return;
     tasks.clear();
     // Serialized cursors may already be past failed pages (or the last
     // chapter). Re-scan disk and reuse successful pages on every resume.
@@ -733,73 +1717,17 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       await LocalManager().saveCurrentDownloadingTasks();
     }
 
-    var shouldFetchImages =
-        _images == null ||
-        (comic!.chapters == null
-            ? _images!['']?.isNotEmpty != true
-            : _chapterIdsNeedingImageList().isNotEmpty);
-    if (shouldFetchImages) {
-      if (comic!.chapters == null) {
-        _message = "Fetching image list...";
-        notifyListeners();
-        var res = await _runWithRetry(() async {
-          var r = await source.loadComicPages!(comicId, null);
-          if (r.error) {
-            throw r.errorMessage!;
-          } else {
-            return r.data;
-          }
-        }, shouldContinue: () => _isRunning);
-        if (!_isRunning) {
-          return;
-        }
-        if (res.error) {
-          Log.error("Download", res.errorMessage!);
-          _setError("Error: ${res.errorMessage}");
-          return;
-        } else {
-          _images = {'': res.data};
-          _refreshTotalCount();
-        }
-      } else {
-        _images ??= {};
-        _refreshTotalCount();
-        int cpCount = 0;
-        var chaptersNeedingImageList = _chapterIdsNeedingImageList();
-        int totalCpCount = chaptersNeedingImageList.length;
-        for (var i in chaptersNeedingImageList) {
-          _message = "Fetching image list ($cpCount/$totalCpCount)...";
-          notifyListeners();
-          var res = await _runWithRetry(() async {
-            var r = await source.loadComicPages!(comicId, i);
-            if (r.error) {
-              throw r.errorMessage!;
-            } else {
-              return r.data;
-            }
-          }, shouldContinue: () => _isRunning);
-          if (!_isRunning) {
-            return;
-          }
-          if (res.error) {
-            Log.error("Download", res.errorMessage!);
-            _setError("Error: ${res.errorMessage}");
-            return;
-          } else {
-            _images![i] = res.data;
-            _refreshTotalCount();
-          }
-          cpCount++;
-        }
+    _images ??= {};
+    _syncPlannedChapterIds();
+    for (final entry in _images!.entries) {
+      if (entry.value.isNotEmpty) {
+        _chapterPageCounts[entry.key] = entry.value.length;
       }
-      _refreshTotalCount();
-      _message = _formatDownloadProgressMessage();
-      notifyListeners();
-      await LocalManager().saveCurrentDownloadingTasks();
-    } else {
-      _refreshTotalCount();
     }
+    _refreshTotalCount();
+
     final scanned = await _scanChapters();
+    if (!_isRunning || generation != _prefetchGeneration) return;
     _downloadedCount = scanned.values.fold(
       0,
       (total, pages) => total + pages.length,
@@ -807,19 +1735,64 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _message = _formatDownloadProgressMessage();
     notifyListeners();
 
-    if (!_isRunning) return;
+    while (_chapter < _plannedChapterIds.length) {
+      final chapterId = _plannedChapterIds[_chapter];
+      _currentChapterId = chapterId;
+      _currentChapterOrder = _chapter + 1;
 
-    while (_chapter < _images!.length) {
-      var images = _images![_images!.keys.elementAt(_chapter)]!;
-      var saveTo = await openDirectoryAsync(_currentSaveDirectoryPath());
+      if (_images![chapterId]?.isNotEmpty != true) {
+        _message = comic!.chapters == null
+            ? "Fetching image list..."
+            : "Fetching image list ($_currentChapterOrder/${_plannedChapterIds.length})...";
+        notifyListeners();
+        final res = await _loadChapterImages(chapterId, generation);
+        if (!_isRunning || generation != _prefetchGeneration) return;
+        if (res.error) {
+          Log.error("Download", res.errorMessage ?? 'Failed to load image list');
+          _setError("Error: ${res.errorMessage}");
+          return;
+        }
+      }
+
+      // Prefetch upcoming chapter(s) within the configured window using a
+      // single in-flight loadComicPages request per task.
+      _maybePrefetchNextChapter(_chapter, generation);
+
+      var images = _images![chapterId]!;
+      final safDirPath = _currentSaveDirectoryPath();
+      final saveTo = _useSafStaging
+          ? Directory(_stagingChapterDirPath(chapterId))
+          : await openDirectoryAsync(safDirPath);
       if (!await saveTo.exists()) {
         await saveTo.create(recursive: true);
       }
-      var downloadedPages = scanned[_images!.keys.elementAt(_chapter)]!;
+      var downloadedPages =
+          scanned[chapterId] ??
+          await _downloadedPageIndexes(
+            safDirPath,
+            images.length,
+            chapterId: chapterId,
+          );
+      if (!scanned.containsKey(chapterId)) {
+        scanned[chapterId] = downloadedPages;
+        _downloadedCount += downloadedPages.length;
+      }
+      _currentChapterTotal = images.length;
+      _currentChapterDownloaded = downloadedPages.length;
+      _message = _formatDownloadProgressMessage();
+      notifyListeners();
+
       tasks.clear();
+      _resetChapterMetrics();
       var skippedExisting = false;
       while (_index < images.length) {
         if (downloadedPages.contains(_index)) {
+          _removeFailureWhere(
+            (item) =>
+                item.kind == DownloadFailureKind.page &&
+                item.chapterId == chapterId &&
+                item.pageIndex == _index,
+          );
           _index++;
           skippedExisting = true;
           continue;
@@ -829,26 +1802,60 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
           _message = _formatDownloadProgressMessage();
           LocalManager().scheduleCurrentDownloadingTasksSave();
         }
-        _scheduleTasks(downloadedPages, saveTo);
-        var task = tasks[_index]!;
+        if (!_isRunning || generation != _prefetchGeneration) {
+          return;
+        }
+        _scheduleTasks(chapterId, downloadedPages, saveTo);
+        var task = tasks[_index];
+        if (task == null) {
+          if (!_isRunning || generation != _prefetchGeneration) return;
+          continue;
+        }
         await task.wait();
-        if (isPaused) {
+        if (isPaused || generation != _prefetchGeneration) {
           return;
         }
         if (task.error != null) {
           Log.error("Download", task.error.toString());
+          _recordFailure(
+            DownloadFailure(
+              kind: DownloadFailureKind.page,
+              chapterId: chapterId,
+              chapterTitle: _chapterTitleFor(chapterId),
+              pageIndex: task.index,
+              message: task.error!,
+            ),
+          );
           _setError("Error: ${task.error}");
           return;
         }
         if (task.skippedError != null) {
+          _chapterSkippedCount++;
           _backgroundTask?.addError(
             'Page ${task.index + 1}: ${task.skippedError}',
           );
           Log.error("Download", "Skipped image: ${task.skippedError}");
+          _recordFailure(
+            DownloadFailure(
+              kind: DownloadFailureKind.page,
+              chapterId: chapterId,
+              chapterTitle: _chapterTitleFor(chapterId),
+              pageIndex: task.index,
+              message: task.skippedError!,
+            ),
+          );
+        } else {
+          _removeFailureWhere(
+            (item) =>
+                item.kind == DownloadFailureKind.page &&
+                item.chapterId == chapterId &&
+                item.pageIndex == task.index,
+          );
         }
         _index++;
         _downloadedCount++;
         downloadedPages.add(task.index);
+        _currentChapterDownloaded = downloadedPages.length;
         _message = _formatDownloadProgressMessage();
         _updateBackgroundTask();
         LocalManager().scheduleCurrentDownloadingTasksSave();
@@ -857,12 +1864,80 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         _message = _formatDownloadProgressMessage();
         LocalManager().scheduleCurrentDownloadingTasksSave();
       }
+      final hasStaged =
+          _useSafStaging &&
+          await _hasStagingFiles(_stagingChapterDirPath(chapterId));
+      _finalizeChapterDownloadMetric(chapterId, staged: hasStaged);
+      if (hasStaged) {
+        final meta = _pendingChapterMetrics.remove(chapterId);
+        if (meta != null) {
+          _pendingBatchStartTime ??= meta.startTime;
+          _pendingBatchDownloadMs += meta.downloadMs;
+          _pendingBatchPages += meta.pages;
+          _pendingBatchBytes += meta.bytes;
+          _pendingBatchRetries += meta.retries;
+          _pendingBatchSkipped += meta.skipped;
+          if (meta.peakBps > _pendingBatchPeakBps) {
+            _pendingBatchPeakBps = meta.peakBps;
+          }
+          _pendingBatchWriteMs.add(meta.avgWriteMs);
+          _pendingBatchChapterIds.add(chapterId);
+        }
+        if (_pendingBatchPages >= _safBatchPageThreshold ||
+            _pendingBatchBytes >= _safBatchByteThreshold) {
+          try {
+            await _rotateAndStartSafBatchFlush(generation);
+          } catch (e) {
+            _setError("Error: $e");
+            return;
+          }
+          if (!_isRunning || generation != _prefetchGeneration) return;
+        }
+      }
       _index = 0;
       _chapter++;
     }
 
-    final verified = await _scanChapters();
-    if (!_isRunning) return;
+    if (_useSafStaging) {
+      _message = "Syncing to storage...";
+      notifyListeners();
+      try {
+        await _awaitPendingSafFlush();
+        if (!_isRunning || generation != _prefetchGeneration) return;
+        if (await _hasStagingFiles(_stagingFlushingPath)) {
+          await _flushBatchDirToSaf(
+            _stagingFlushingPath,
+            generation,
+            label: 'resume-flushing',
+            startTime: DateTime.now(),
+            downloadMs: 0,
+            pages: 0,
+            bytes: 0,
+            avgWriteMs: 0,
+            p90WriteMs: 0,
+            peakBps: 0,
+            retries: 0,
+            skipped: 0,
+          );
+          final error = _safFlushError;
+          if (error != null) {
+            _safFlushError = null;
+            throw error;
+          }
+        }
+        if (!_isRunning || generation != _prefetchGeneration) return;
+        if (await _hasStagingFiles(_stagingActivePath)) {
+          await _rotateAndStartSafBatchFlush(generation);
+          await _awaitPendingSafFlush();
+        }
+      } catch (e) {
+        _setError("Error: $e");
+        return;
+      }
+    }
+
+    final verified = await _scanChapters(includeStaging: false);
+    if (!_isRunning || generation != _prefetchGeneration) return;
     var completionError = _downloadCompletionError(verified);
     if (completionError != null) {
       _setError(completionError);
@@ -873,6 +1948,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     try {
       await LocalManager().completeTask(this);
       await _deleteDownloadInfo();
+      if (_useSafStaging) {
+        await Directory(_stagingRootPath).deleteIgnoreError(recursive: true);
+      }
     } finally {
       _committing = false;
     }
@@ -887,6 +1965,10 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   }
 
   void _setError(String message) {
+    _safCopyCancelled = true;
+    _prefetchGeneration++;
+    _activeImageListRequest = null;
+    _activeImageListChapterId = null;
     _isRunning = false;
     _isError = true;
     _message = message;
@@ -907,7 +1989,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       "source": source.key,
       "comicId": comicId,
       "comic": comic?.toJson(),
-      "chapters": chapters,
+      "chapters": _chapters,
+      "plannedChapterIds": _plannedChapterIds,
+      "chapterPageCounts": _chapterPageCounts,
+      "failures": _failures.map((e) => e.toJson()).toList(),
+      "manualPaused": _manualPaused,
       "path": path,
       "createdDirectory": _createdDownloadDirectory,
       "owner": _ownerToken,
@@ -935,9 +2021,41 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
     }
 
+    final pageCounts = <String, int>{};
+    final rawCounts = json["chapterPageCounts"];
+    if (rawCounts is Map) {
+      for (final entry in rawCounts.entries) {
+        if (entry.key is String && entry.value is num) {
+          pageCounts[entry.key as String] = (entry.value as num).toInt();
+        }
+      }
+    }
+    if (images != null) {
+      for (final entry in images.entries) {
+        pageCounts.putIfAbsent(entry.key, () => entry.value.length);
+      }
+    }
+
+    final planned = <String>[];
+    final rawPlanned = json["plannedChapterIds"];
+    if (rawPlanned is List) {
+      planned.addAll(rawPlanned.whereType<String>());
+    } else if (images != null && images.isNotEmpty) {
+      planned.addAll(images.keys);
+    }
+
+    final restoredFailures = <DownloadFailure>[];
+    final rawFailures = json["failures"];
+    if (rawFailures is List) {
+      for (final item in rawFailures) {
+        final parsed = DownloadFailure.fromJson(item);
+        if (parsed != null) restoredFailures.add(parsed);
+      }
+    }
+
     final source = ComicSource.find(json["source"]);
     if (source == null) return null;
-    return ImagesDownloadTask(
+    final task = ImagesDownloadTask(
         source: source,
         comicId: json["comicId"],
         comic: json["comic"] == null
@@ -954,11 +2072,16 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       )
       .._cover = json["cover"]
       .._images = images
-      .._downloadedCount = json["downloadedCount"]
+      .._plannedChapterIds = planned
+      .._chapterPageCounts = pageCounts
+      .._downloadedCount = json["downloadedCount"] ?? 0
       .._skippedImageCount = json["skippedImageCount"] ?? 0
-      .._totalCount = json["totalCount"]
-      .._index = json["index"]
-      .._chapter = json["chapter"];
+      .._totalCount = json["totalCount"] ?? 0
+      .._index = json["index"] ?? 0
+      .._chapter = json["chapter"] ?? 0
+      .._manualPaused = json["manualPaused"] == true;
+    task._failures.addAll(restoredFailures);
+    return task;
   }
 
   @override
@@ -1107,7 +2230,9 @@ class _ImageDownloadWrapper {
               return;
             }
             final file = await openFileAsync(FilePath.join(parent.path, name));
-            await task._recordNewFile(file);
+            if (!task._useSafStaging) {
+              await task._recordNewFile(file);
+            }
             await writeDownloadedPage(
               file,
               index,
@@ -1116,13 +2241,19 @@ class _ImageDownloadWrapper {
             );
           }
 
+          final writeSw = Stopwatch()..start();
           final pendingWrite = writePage();
           _pendingWrite = pendingWrite;
           try {
             await pendingWrite;
           } finally {
+            writeSw.stop();
             _pendingWrite = null;
           }
+          task._recordPageMetric(
+            bytes.length,
+            writeSw.elapsedMicroseconds / 1000.0,
+          );
           if (isCancelled) {
             _completeWaiters();
             return;
@@ -1137,6 +2268,7 @@ class _ImageDownloadWrapper {
         return;
       }
       Log.error("Download", e.toString(), s);
+      task._chapterRetryCount++;
       retry--;
       if (retry > 0) {
         unawaited(
@@ -1305,6 +2437,9 @@ class ArchiveDownloadTask extends DownloadTask {
   }
 
   @override
+  String get sourceKey => source.key;
+
+  @override
   ComicType get comicType => ComicType(source.key.hashCode);
 
   @override
@@ -1356,6 +2491,7 @@ class ArchiveDownloadTask extends DownloadTask {
       return;
     }
     _isError = false;
+    _manualPaused = false;
     _isRunning = true;
     _message = "Downloading...";
     trackBackgroundTask();
@@ -1474,6 +2610,7 @@ class ArchiveDownloadTask extends DownloadTask {
       "archiveUrl": archiveUrl,
       "comic": comic.toJson(),
       "path": path,
+      "manualPaused": _manualPaused,
     };
   }
 
@@ -1484,7 +2621,8 @@ class ArchiveDownloadTask extends DownloadTask {
     final comic = ComicDetails.fromJson(json["comic"]);
     if (ComicSource.find(comic.sourceKey) == null) return null;
     return ArchiveDownloadTask(json["archiveUrl"], comic)
-      ..path = DownloadTask.restoreManagedPath(json["path"]);
+      ..path = DownloadTask.restoreManagedPath(json["path"])
+      .._manualPaused = json["manualPaused"] == true;
   }
 
   String _findCover() {

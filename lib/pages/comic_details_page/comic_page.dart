@@ -150,6 +150,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   void update() {
+    if (!mounted) return;
     setState(() {});
   }
 
@@ -277,6 +278,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     // Some sources may not set isFavorite reliably when multi-folder is enabled
     if (comicSource.favoriteData?.loadFolders != null && comicSource.isLogged) {
       var res = await comicSource.favoriteData!.loadFolders!(comic.id);
+      if (!mounted) return;
       if (!res.error) {
         if (res.subData is List) {
           var list = List<String>.from(res.subData);
@@ -888,12 +890,16 @@ class SelectDownloadChapter extends StatefulWidget {
     this.eps,
     this.finishSelect,
     this.downloadedEps, {
+    this.queuedEps = const [],
+    this.isAppend = false,
     super.key,
   });
 
   final List<String> eps;
   final void Function(List<int>) finishSelect;
   final List<int> downloadedEps;
+  final List<int> queuedEps;
+  final bool isAppend;
 
   @override
   State<SelectDownloadChapter> createState() => _SelectDownloadChapterState();
@@ -902,7 +908,8 @@ class SelectDownloadChapter extends StatefulWidget {
 class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
   final selected = <int>{};
   final scroll = ScrollController();
-  late final downloaded = widget.downloadedEps.toSet();
+  late final queued = widget.queuedEps.toSet();
+  late final downloaded = {...widget.downloadedEps, ...widget.queuedEps};
   Timer? timer;
   double extent = 64;
   double pointer = 0;
@@ -916,9 +923,23 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
           .floor()
           .clamp(0, widget.eps.length - 1);
 
-  void stop() {
+  void stopAutoScroll() {
     timer?.cancel();
     timer = null;
+  }
+
+  double edgeVelocity(double y) {
+    final height = scroll.position.viewportDimension;
+    final edge = (height / 4).clamp(0.0, 56.0);
+    return y < edge
+        ? -9.0
+        : y > height - edge
+        ? 9.0
+        : 0.0;
+  }
+
+  void stop() {
+    stopAutoScroll();
     anchor = last = null;
     before = {};
   }
@@ -946,28 +967,22 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
   }
 
   void move(double y) {
-    if (anchor == null) return;
+    if (anchor == null || !scroll.hasClients) return;
     pointer = y;
     selectRange();
-    final height = scroll.position.viewportDimension;
-    final edge = (height / 4).clamp(0.0, 56.0);
-    final velocity = y < edge
-        ? -9.0
-        : y > height - edge
-        ? 9.0
-        : 0.0;
-    timer?.cancel();
-    if (velocity == 0) return;
-    timer = Timer.periodic(const Duration(milliseconds: 16), (tick) {
-      if (!scroll.hasClients) return stop();
+    if (edgeVelocity(y) == 0) {
+      stopAutoScroll();
+      return;
+    }
+    timer ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (anchor == null || !scroll.hasClients) return stop();
+      final velocity = edgeVelocity(pointer);
+      if (velocity == 0) return stopAutoScroll();
       final next = (scroll.offset + velocity).clamp(
         0.0,
         scroll.position.maxScrollExtent,
       );
-      if (next == scroll.offset) {
-        tick.cancel();
-        return;
-      }
+      if (next == scroll.offset) return stopAutoScroll();
       scroll.jumpTo(next);
       selectRange();
     });
@@ -985,7 +1000,9 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
     extent = 24 + MediaQuery.textScalerOf(context).scale(16) * 2.8;
     return Scaffold(
       appBar: Appbar(
-        title: Text('${"Download".tl} (${selected.length})'),
+        title: Text(
+          '${(widget.isAppend ? "Append Download" : "Download").tl} (${selected.length})',
+        ),
         actions: [
           IconButton(
             tooltip: 'Clear'.tl,
@@ -1028,6 +1045,10 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
+                  subtitle: queued.contains(i) &&
+                          !widget.downloadedEps.contains(i)
+                      ? Text("Queued".tl, style: ts.s12)
+                      : null,
                   value: downloaded.contains(i) || selected.contains(i),
                   onChanged: downloaded.contains(i)
                       ? null
@@ -1057,14 +1078,16 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                     onPressed: () {
                       var res = <int>[];
                       for (int i = 0; i < widget.eps.length; i++) {
-                        if (!widget.downloadedEps.contains(i)) {
+                        if (!downloaded.contains(i)) {
                           res.add(i);
                         }
                       }
                       widget.finishSelect(res);
                       context.pop();
                     },
-                    child: Text("Download All".tl),
+                    child: Text(
+                      (widget.isAppend ? "Append All" : "Download All").tl,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -1076,7 +1099,12 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                             widget.finishSelect(selected.toList()..sort());
                             context.pop();
                           },
-                    child: Text("Download Selected".tl),
+                    child: Text(
+                      (widget.isAppend
+                              ? "Append Selected"
+                              : "Download Selected")
+                          .tl,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 16),
