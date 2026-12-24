@@ -152,6 +152,7 @@ class DataSync with ChangeNotifier {
   // A manual request promotes that batch and waits for its actual result.
   Future<Res<bool>>? _pendingUpload;
   bool _pendingUploadForced = false;
+  bool _pendingUploadAllowOverwriteNewer = false;
 
   int _automaticUploadBatches = 0;
   bool _batchChanged = false;
@@ -237,12 +238,14 @@ class DataSync with ChangeNotifier {
     }
     if (_pendingUpload != null) {
       _pendingUploadForced |= force;
+      _pendingUploadAllowOverwriteNewer |= allowOverwriteNewer;
       return _pendingUpload!;
     }
     if (isUploading || isDownloading) {
       final completion = Completer<Res<bool>>();
       _pendingUpload = completion.future;
       _pendingUploadForced = force;
+      _pendingUploadAllowOverwriteNewer = allowOverwriteNewer;
       notifyListeners();
       unawaited(_runPendingUpload(completion));
       return completion.future;
@@ -259,10 +262,15 @@ class DataSync with ChangeNotifier {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       final force = _pendingUploadForced;
+      final allowOverwriteNewer = _pendingUploadAllowOverwriteNewer;
       _pendingUpload = null;
       _pendingUploadForced = false;
+      _pendingUploadAllowOverwriteNewer = false;
       // Recheck the switch: it may have been turned off during the transfer.
-      final result = uploadData(force: force);
+      final result = uploadData(
+        force: force,
+        allowOverwriteNewer: allowOverwriteNewer,
+      );
       notifyListeners();
       completion.complete(await result);
     } catch (error, stack) {
