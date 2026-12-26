@@ -21,27 +21,85 @@ class _NetworkSettingsState extends State<NetworkSettings> {
           title: "DNS Overrides".tl,
           builder: () => const _DNSOverrides(),
         ).toSliver(),
+        _SettingPartTitle(
+          title: "Download Concurrency (Network)".tl,
+          icon: Icons.cloud_download_outlined,
+        ),
         _SliderSetting(
-          title: "Download Threads".tl,
+          title: "Concurrent Images per Comic".tl,
+          description:
+              "Simultaneous image requests per comic chapter (network concurrency, independent of CPU cores)."
+                  .tl,
           settingsIndex: 'downloadThreads',
           interval: 1,
           min: 1,
           max: 16,
         ).toSliver(),
         _SliderSetting(
-          title: "Max Concurrent Downloads".tl,
+          title: "Max Concurrent Comics".tl,
+          description:
+              "How many comics download at once in the queue (tasks from the same source stay serialized)."
+                  .tl,
           settingsIndex: 'maxConcurrentDownloads',
           interval: 1,
-          min: 0,
-          max: 16,
+          min: 1,
+          max: 6,
+          onChanged: () => LocalManager().scheduleDownloads(),
         ).toSliver(),
         _SliderSetting(
           title: "Chapter Prefetch Window".tl,
+          description:
+              "How many upcoming chapters load image lists ahead while downloading the current chapter."
+                  .tl,
           settingsIndex: 'chapterPrefetchWindow',
           interval: 1,
           min: 1,
           max: 2,
         ).toSliver(),
+        if (App.isAndroid) ...[
+          _SettingPartTitle(
+            title: "External Storage (SAF) Writing".tl,
+            icon: Icons.sd_storage_outlined,
+          ),
+          SelectSetting(
+            title: "External Storage (SAF) Download Mode".tl,
+            settingKey: 'safDownloadMode',
+            optionTranslation: {
+              'direct': 'Direct Write (Default)'.tl,
+              'staging': 'Cache First, Batch Copy (Faster)'.tl,
+            },
+            help:
+                "Direct Write saves pages straight to the external folder. Cache First writes to app cache and copies in batches, which is faster on Android SAF."
+                    .tl,
+            onChanged: () => setState(() {}),
+          ).toSliver(),
+          _SliderSetting(
+            title: "SAF Direct Write Concurrency".tl,
+            description:
+                "Used in Direct Write mode: native SAF writer workers (device has @cores CPU cores, default @half)."
+                    .tlParams({
+                      'cores': Platform.numberOfProcessors,
+                      'half': Settings.defaultHalfCpuThreads,
+                    }),
+            settingsIndex: 'safDirectWriteThreads',
+            interval: 1,
+            min: 1,
+            max: 8,
+          ).toSliver(),
+          _SliderSetting(
+            title: "SAF Batch Copy Workers".tl,
+            description:
+                "Used in Cache First mode: background workers copying cached batches to SAF (device has @cores CPU cores, default @half)."
+                    .tlParams({
+                      'cores': Platform.numberOfProcessors,
+                      'half': Settings.defaultHalfCpuThreads,
+                    }),
+            settingsIndex: 'safCopyThreads',
+            interval: 1,
+            min: 1,
+            max: 8,
+          ).toSliver(),
+        ],
       ],
     );
   }

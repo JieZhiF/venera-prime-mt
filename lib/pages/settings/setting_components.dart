@@ -185,7 +185,7 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
     return ListTile(
       title: Row(
         children: [
-          Text(widget.title),
+          Flexible(child: Text(widget.title)),
           const SizedBox(width: 4),
           if (widget.help != null)
             Button.icon(
@@ -316,7 +316,7 @@ class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
     return ListTile(
       title: Row(
         children: [
-          Text(widget.title),
+          Flexible(child: Text(widget.title)),
           const SizedBox(width: 4),
           if (widget.help != null)
             Button.icon(
@@ -379,6 +379,7 @@ class _SliderSetting extends StatefulWidget {
     required this.interval,
     required this.min,
     required this.max,
+    this.description,
     this.onChanged,
     this.comicId,
     this.comicSource,
@@ -395,6 +396,8 @@ class _SliderSetting extends StatefulWidget {
 
   final double max;
 
+  final String? description;
+
   final VoidCallback? onChanged;
 
   final String? comicId;
@@ -410,7 +413,7 @@ class _SliderSetting extends StatefulWidget {
 class _SliderSettingState extends State<_SliderSetting> {
   @override
   Widget build(BuildContext context) {
-    var value =
+    final rawValue =
         (widget.comicId != null
                 ? appdata.settings.getReaderSetting(
                     widget.comicId!,
@@ -421,9 +424,29 @@ class _SliderSettingState extends State<_SliderSetting> {
                 ? appdata.settings.getDeviceReaderSetting(widget.settingsIndex)
                 : appdata.settings[widget.settingsIndex])
             .toDouble();
+    final value = rawValue.clamp(widget.min, widget.max).toDouble();
+    final valueText =
+        widget.interval == 1 && value == value.roundToDouble()
+            ? value.toInt().toString()
+            : value.toString();
     return ListTile(
-      title: Text(widget.title, softWrap: true, maxLines: 2),
-      trailing: Text(value.toString(), style: ts.s12),
+      title: widget.description == null
+          ? Text(widget.title, softWrap: true, maxLines: 2)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(widget.title, softWrap: true, maxLines: 2),
+                const SizedBox(height: 2),
+                Text(
+                  widget.description!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+      trailing: Text(valueText, style: ts.s12),
       subtitle: Slider(
         value: value,
         onChanged: (value) {

@@ -228,21 +228,20 @@ class _AppSettingsState extends State<AppSettings> {
       migrateFiles = moveChoice == 'migrate';
     }
 
-    final targetDir = Directory(targetPath);
-    var createdTargetDir = false;
-    try {
-      if (!await targetDir.exists()) {
-        await targetDir.create(recursive: true);
-        createdTargetDir = true;
-      }
-    } catch (error) {
-      if (context.mounted) {
-        context.showMessage(message: error.toString());
-      }
-      return;
-    }
-
     if (!migrateFiles) {
+      final targetDir = Directory(targetPath);
+      var createdTargetDir = false;
+      try {
+        if (!await targetDir.exists()) {
+          await targetDir.create(recursive: true);
+          createdTargetDir = true;
+        }
+      } catch (error) {
+        if (context.mounted) {
+          context.showMessage(message: error.toString());
+        }
+        return;
+      }
       final err = await ImportComic.withLibraryLock(
         () => LocalManager().switchToExistingLibrary(targetPath),
       );
@@ -274,12 +273,13 @@ class _AppSettingsState extends State<AppSettings> {
           : null,
       message: "Set New Storage Path".tl,
     );
+    String? cleanupWarning;
     try {
       final res = await ImportComic.withLibraryLock(
         () => LocalManager().migrateStoragePath(
           targetPath,
           confirmedUnavailablePath: missing,
-          createdTargetDirectory: createdTargetDir,
+          createTargetIfMissing: true,
           isCancelled: () => cancelled,
           onProgress: (completedFiles, totalFiles, completedBytes, totalBytes) {
             if (totalFiles > 0) {
@@ -292,23 +292,10 @@ class _AppSettingsState extends State<AppSettings> {
         ),
       );
       if (!res.isSuccess) loadingDialog.fail(res.error!);
-      if (!context.mounted) return;
-      context.showMessage(message: res.error ?? "Path set successfully".tl);
-      if (res.switched) setState(() {});
-      if (res.cleanupWarning != null) {
-        await showDialog<void>(
-          context: App.rootContext,
-          builder: (ctx) => AlertDialog(
-            title: Text('Old folder cleanup failed'.tl),
-            content: SelectableText(res.cleanupWarning!),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: Text('Close'.tl),
-              ),
-            ],
-          ),
-        );
+      cleanupWarning = res.cleanupWarning;
+      if (context.mounted) {
+        context.showMessage(message: res.error ?? "Path set successfully".tl);
+        if (res.switched) setState(() {});
       }
     } catch (error) {
       loadingDialog.fail(error);
@@ -317,6 +304,21 @@ class _AppSettingsState extends State<AppSettings> {
       }
     } finally {
       loadingDialog.close();
+    }
+    if (cleanupWarning != null && App.rootContext.mounted) {
+      await showDialog<void>(
+        context: App.rootContext,
+        builder: (ctx) => AlertDialog(
+          title: Text('Old folder cleanup failed'.tl),
+          content: SelectableText(cleanupWarning!),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Close'.tl),
+            ),
+          ],
+        ),
+      );
     }
   }
 
@@ -819,12 +821,12 @@ Future<String?> _showWebdavPostScanDialog(
   );
 }
 
-Future<void> _promptAndSyncWebdavAfterQr(
+Future<bool> _promptAndSyncWebdavAfterQr(
   BuildContext context,
   _WebdavQrConfig config,
 ) async {
   final action = await _showWebdavPostScanDialog(context, config.url);
-  if (!context.mounted) return;
+  if (!context.mounted) return false;
   if (action == null || action == 'skip') {
     appdata.implicitData['webdavAutoSync'] = false;
     appdata.writeImplicitData();
@@ -833,7 +835,7 @@ Future<void> _promptAndSyncWebdavAfterQr(
           "WebDAV configuration imported (auto-sync paused to prevent overwriting remote backups)."
               .tl,
     );
-    return;
+    return true;
   }
   final sync = DataSync();
   var chosen = action;
@@ -843,6 +845,7 @@ Future<void> _promptAndSyncWebdavAfterQr(
       App.rootContext,
       message: (chosen == 'upload' ? 'Uploading data...' : 'Downloading data...')
           .tl,
+      trackTask: false,
     );
     Res<bool> res;
     try {
@@ -857,10 +860,10 @@ Future<void> _promptAndSyncWebdavAfterQr(
       if (context.mounted) {
         context.showMessage(message: e.toString());
       }
-      return;
+      return false;
     }
     loading.close();
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     if (res.error &&
         chosen == 'upload' &&
         DataSync.isRemoteNewerError(res.errorMessage)) {
@@ -868,6 +871,7 @@ Future<void> _promptAndSyncWebdavAfterQr(
         context,
         res.errorMessage!,
       );
+      if (!context.mounted) return false;
       if (decision == 'download') {
         chosen = 'download';
         continue;
@@ -876,21 +880,21 @@ Future<void> _promptAndSyncWebdavAfterQr(
         allowOverwrite = true;
         continue;
       }
-      return;
+      return false;
     }
     if (res.error) {
       context.showMessage(message: res.errorMessage ?? "Sync failed".tl);
-    } else {
-      if (config.autoSync) {
-        appdata.implicitData['webdavAutoSync'] = true;
-        appdata.writeImplicitData();
-      }
-      context.showMessage(
-        message: (chosen == 'upload' ? 'Upload completed' : 'Download completed')
-            .tl,
-      );
+      return false;
     }
-    return;
+    if (config.autoSync) {
+      appdata.implicitData['webdavAutoSync'] = true;
+      appdata.writeImplicitData();
+    }
+    context.showMessage(
+      message: (chosen == 'upload' ? 'Upload completed' : 'Download completed')
+          .tl,
+    );
+    return true;
   }
 }
 
@@ -1392,8 +1396,8 @@ class _WebdavSettingState extends State<_WebdavSetting> {
     appdata.writeImplicitData();
     await appdata.saveData(false);
     if (!mounted) return;
-    await _promptAndSyncWebdavAfterQr(context, config);
-    if (mounted) {
+    final shouldClose = await _promptAndSyncWebdavAfterQr(context, config);
+    if (shouldClose && mounted) {
       App.rootPop();
     }
   }
@@ -1605,6 +1609,14 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                         return;
                       }
 
+                      void restoreOldConfig() {
+                        appdata.settings['webdav'] = oldConfig;
+                        appdata.settings['disableSyncFields'] = oldDisableSync;
+                        appdata.implicitData['webdavAutoSync'] = oldAutoSync;
+                        appdata.writeImplicitData();
+                        appdata.saveData(false);
+                      }
+
                       appdata.settings['webdav'] = [url.trim(), user, pass];
                       appdata.settings['disableSyncFields'] = disableSync;
                       appdata.implicitData['webdavAutoSync'] = autoSync;
@@ -1616,7 +1628,10 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                       var testResult = upload
                           ? await sync.uploadData(force: true)
                           : await sync.downloadData();
-                      if (!mounted) return;
+                      if (!mounted) {
+                        restoreOldConfig();
+                        return;
+                      }
                       if (testResult.error &&
                           upload &&
                           DataSync.isRemoteNewerError(
@@ -1626,7 +1641,10 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                           context,
                           testResult.errorMessage!,
                         );
-                        if (!mounted) return;
+                        if (!mounted) {
+                          restoreOldConfig();
+                          return;
+                        }
                         if (decision == 'download') {
                           testResult = await sync.downloadData();
                         } else if (decision == 'upload') {
@@ -1635,22 +1653,24 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                             allowOverwriteNewer: true,
                           );
                         } else {
+                          restoreOldConfig();
                           setState(() {
                             isTesting = false;
                           });
                           return;
                         }
                       }
-                      if (!mounted) return;
+                      if (!mounted) {
+                        if (testResult.error) {
+                          restoreOldConfig();
+                        }
+                        return;
+                      }
                       if (testResult.error) {
                         setState(() {
                           isTesting = false;
                         });
-                        appdata.settings['webdav'] = oldConfig;
-                        appdata.settings['disableSyncFields'] = oldDisableSync;
-                        appdata.implicitData['webdavAutoSync'] = oldAutoSync;
-                        appdata.writeImplicitData();
-                        appdata.saveData(false);
+                        restoreOldConfig();
                         context.showMessage(message: testResult.errorMessage!);
                         context.showMessage(message: "Saved Failed".tl);
                       } else {

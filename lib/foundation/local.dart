@@ -372,11 +372,16 @@ class LocalManager with ChangeNotifier {
     return path_utils.canonicalize(path) == path_utils.canonicalize(otherPath);
   }
 
-  Future<String> _pickUniqueSiblingLibraryPath(String parentPath) async {
-    final base = Directory(
-      FilePath.join(parentPath, defaultLibraryFolderName),
-    );
-    if (!await base.exists()) return base.path;
+  Future<String> _pickUniqueSiblingLibraryPath(
+    String parentPath, {
+    bool skipBaseName = false,
+  }) async {
+    if (!skipBaseName) {
+      final base = Directory(
+        FilePath.join(parentPath, defaultLibraryFolderName),
+      );
+      if (!await base.exists()) return base.path;
+    }
     for (var i = 2; i <= 999; i++) {
       final candidate = Directory(
         FilePath.join(parentPath, '$defaultLibraryFolderName ($i)'),
@@ -414,11 +419,24 @@ class LocalManager with ChangeNotifier {
       }
     }
 
-    String parentForNew = selectedPath;
-    if (isDefaultNamed && !selectedPath.startsWith('android://')) {
-      parentForNew = path_utils.dirname(selectedPath);
+    final String suggestedNewPath;
+    if (isDefaultNamed && !hasContents) {
+      // Selected an empty VeneraPrime folder: use it directly without
+      // escaping the folder or creating a numbered sibling.
+      suggestedNewPath = selectedPath;
+    } else if (isDefaultNamed && selectedPath.startsWith('android://')) {
+      // SAF only grants write permission inside the selected tree, so avoid
+      // nesting an identical VeneraPrime/VeneraPrime child directory.
+      suggestedNewPath = await _pickUniqueSiblingLibraryPath(
+        selectedPath,
+        skipBaseName: true,
+      );
+    } else {
+      final parentForNew = isDefaultNamed
+          ? path_utils.dirname(selectedPath)
+          : selectedPath;
+      suggestedNewPath = await _pickUniqueSiblingLibraryPath(parentForNew);
     }
-    final suggestedNewPath = await _pickUniqueSiblingLibraryPath(parentForNew);
 
     return StorageDirectoryInspection(
       selectedPath: selectedPath,
@@ -458,6 +476,12 @@ class LocalManager with ChangeNotifier {
         existingPath,
       );
       path = existingPath;
+      try {
+        await refresh();
+      } catch (e, s) {
+        Log.warning('IO', 'Failed to refresh library after switching path: $e');
+        Log.error('IO', e, s);
+      }
       notifyListeners();
       return null;
     } catch (e, s) {
@@ -495,14 +519,19 @@ class LocalManager with ChangeNotifier {
   Future<_DirectoryStats> _measureDirectory(Directory root) async {
     final rootPath = root.path;
     final isSaf = rootPath.startsWith('android://');
-    // Keep unit-test IOOverrides working on the current isolate for local paths.
-    if (!isSaf && IOOverrides.current != null) {
+    // Keep custom unit-test IOOverrides working on the current isolate while
+    // still running production local paths off the UI isolate.
+    if (!isSaf && hasCustomIOOverrides) {
       return _walkDirectoryStats(rootPath);
     }
     return Isolate.run(() async {
       if (isSaf) {
         await SAFTaskWorker().init();
-        return overrideIO(() => _walkDirectoryStats(rootPath));
+        try {
+          return await overrideIO(() => _walkDirectoryStats(rootPath));
+        } finally {
+          SAFTaskWorker().dispose();
+        }
       }
       return _walkDirectoryStats(rootPath);
     });
@@ -514,7 +543,7 @@ class LocalManager with ChangeNotifier {
   }) async {
     final dirPath = dir.path;
     final isSaf = dirPath.startsWith('android://');
-    if (!isSaf && IOOverrides.current != null) {
+    if (!isSaf && hasCustomIOOverrides) {
       await dir.deleteContents(recursive: true);
       if (removeEmptyDefaultShell &&
           await dir.exists() &&
@@ -539,7 +568,11 @@ class LocalManager with ChangeNotifier {
 
       if (isSaf) {
         await SAFTaskWorker().init();
-        await overrideIO(clean);
+        try {
+          await overrideIO(clean);
+        } finally {
+          SAFTaskWorker().dispose();
+        }
       } else {
         await clean();
       }
@@ -571,6 +604,7 @@ class LocalManager with ChangeNotifier {
     String newPath, {
     String? confirmedUnavailablePath,
     bool createdTargetDirectory = false,
+    bool createTargetIfMissing = false,
     CopyProgressCallback? onProgress,
     bool Function()? isCancelled,
   }) async {
@@ -580,15 +614,16 @@ class LocalManager with ChangeNotifier {
       );
     }
     var newDir = Directory(newPath);
-    if (!await newDir.exists()) {
-      return const StorageMigrationResult(error: "Directory does not exist");
-    }
     final sourcePath = path_utils.canonicalize(path);
     final destinationPath = path_utils.canonicalize(newPath);
     if (sourcePath == destinationPath) {
       return StorageMigrationResult(finalPath: newPath, switched: true);
     }
     if (downloadingTasks.isNotEmpty) {
+      if (createdTargetDirectory &&
+          !path_utils.isWithin(sourcePath, destinationPath)) {
+        await _rollbackTargetDirectory(newDir, createdTargetDirectory: true);
+      }
       return StorageMigrationResult(
         error:
             'Please finish or cancel downloads before changing the storage path'
@@ -600,6 +635,14 @@ class LocalManager with ChangeNotifier {
         error: "New storage path cannot be inside the current storage path",
       );
     }
+    var ownsTargetDir = createdTargetDirectory;
+    if (!await newDir.exists()) {
+      if (!createTargetIfMissing) {
+        return const StorageMigrationResult(error: "Directory does not exist");
+      }
+      await newDir.create(recursive: true);
+      ownsTargetDir = true;
+    }
     if (await _hasUserContents(newDir)) {
       return const StorageMigrationResult(error: "Directory is not empty");
     }
@@ -608,12 +651,15 @@ class LocalManager with ChangeNotifier {
       final oldDirectory = directory;
       final migrate = await oldDirectory.exists();
       if (!migrate && confirmedUnavailablePath != oldDirectory.path) {
+        if (ownsTargetDir) {
+          await _rollbackTargetDirectory(newDir, createdTargetDirectory: true);
+        }
         return const StorageMigrationResult(error: 'Directory does not exist');
       }
       if (isCancelled?.call() == true) {
         await _rollbackTargetDirectory(
           newDir,
-          createdTargetDirectory: createdTargetDirectory,
+          createdTargetDirectory: ownsTargetDir,
         );
         return StorageMigrationResult(error: 'Migration cancelled'.tl);
       }
@@ -632,7 +678,7 @@ class LocalManager with ChangeNotifier {
               actualStats.bytes != expectedStats.bytes) {
             await _rollbackTargetDirectory(
               newDir,
-              createdTargetDirectory: createdTargetDirectory,
+              createdTargetDirectory: ownsTargetDir,
             );
             return StorageMigrationResult(
               error:
@@ -643,14 +689,14 @@ class LocalManager with ChangeNotifier {
       } on CopyCancelledException {
         await _rollbackTargetDirectory(
           newDir,
-          createdTargetDirectory: createdTargetDirectory,
+          createdTargetDirectory: ownsTargetDir,
         );
         return StorageMigrationResult(error: 'Migration cancelled'.tl);
       } catch (e, s) {
         Log.error("IO", e, s);
         await _rollbackTargetDirectory(
           newDir,
-          createdTargetDirectory: createdTargetDirectory,
+          createdTargetDirectory: ownsTargetDir,
         );
         return StorageMigrationResult(
           error:
@@ -1564,8 +1610,7 @@ class LocalManager with ChangeNotifier {
   int get maxConcurrentDownloads {
     final value = appdata.settings['maxConcurrentDownloads'];
     if (value is! num || !value.isFinite) return 5;
-    final parsed = value.toInt();
-    return parsed < 0 ? 0 : parsed;
+    return value.toInt().clamp(1, 6);
   }
 
   bool isDownloading(String id, ComicType type) {
@@ -1580,7 +1625,14 @@ class LocalManager with ChangeNotifier {
   }
 
   void scheduleDownloads() {
-    if (downloadingTasks.isEmpty) return;
+    if (downloadingTasks.isEmpty) {
+      notifyListeners();
+      return;
+    }
+    if (_changingPath) {
+      notifyListeners();
+      return;
+    }
     final entries = [
       for (final task in downloadingTasks)
         DownloadQueueEntry(
@@ -1600,8 +1652,14 @@ class LocalManager with ChangeNotifier {
     notifyListeners();
   }
 
+  void _persistDownloadQueuePaused() {
+    appdata.implicitData['downloadQueuePaused'] = isDownloadQueuePaused;
+    appdata.writeImplicitData();
+  }
+
   void pauseAllDownloads() {
     isDownloadQueuePaused = true;
+    _persistDownloadQueuePaused();
     for (final task in downloadingTasks) {
       if (task.isRunning) {
         task.pause();
@@ -1611,10 +1669,33 @@ class LocalManager with ChangeNotifier {
     notifyListeners();
   }
 
-  void resumeAllDownloads() {
+  void retryAllErroredDownloads() {
+    if (_changingPath) return;
     isDownloadQueuePaused = false;
+    _persistDownloadQueuePaused();
+    for (final task in downloadingTasks.toList()) {
+      if (task.isError) {
+        task.retryAllFailures();
+      }
+    }
+    saveCurrentDownloadingTasks();
+    notifyListeners();
+  }
+
+  void resumeAllDownloads() {
+    if (_changingPath) return;
+    isDownloadQueuePaused = false;
+    _persistDownloadQueuePaused();
+    var hasRunnableNonError = false;
     for (final task in downloadingTasks) {
       task.clearManualPause();
+      if (!task.isError) {
+        hasRunnableNonError = true;
+      }
+    }
+    if (!hasRunnableNonError && downloadingTasks.any((t) => t.isError)) {
+      retryAllErroredDownloads();
+      return;
     }
     saveCurrentDownloadingTasks();
     scheduleDownloads();
@@ -1631,7 +1712,7 @@ class LocalManager with ChangeNotifier {
   /// pause. Any other running task from the same source yields (paused, not
   /// removed from the queue).
   void startTaskManually(DownloadTask task) {
-    if (!downloadingTasks.contains(task)) return;
+    if (_changingPath || !downloadingTasks.contains(task)) return;
     task.clearManualPause();
     for (final other in downloadingTasks) {
       if (!identical(other, task) &&
@@ -1695,16 +1776,18 @@ class LocalManager with ChangeNotifier {
     if (downloadingTasks.isEmpty || downloadingTasks.first == task) return;
     final index = downloadingTasks.indexOf(task);
     if (index < 0) return;
-    final otherSameSourceRunning = downloadingTasks
-        .where(
-          (other) =>
-              !identical(other, task) &&
-              other.sourceKey == task.sourceKey &&
-              other.isRunning,
-        )
-        .toList();
-    for (final other in otherSameSourceRunning) {
-      other.pause();
+    if (!isDownloadQueuePaused && !task.isBlocked && !_changingPath) {
+      final otherSameSourceRunning = downloadingTasks
+          .where(
+            (other) =>
+                !identical(other, task) &&
+                other.sourceKey == task.sourceKey &&
+                other.isRunning,
+          )
+          .toList();
+      for (final other in otherSameSourceRunning) {
+        other.pause();
+      }
     }
     downloadingTasks.removeAt(index);
     downloadingTasks.insert(0, task);
@@ -1748,6 +1831,7 @@ class LocalManager with ChangeNotifier {
   }
 
   void restoreDownloadingTasks() {
+    isDownloadQueuePaused = appdata.implicitData['downloadQueuePaused'] == true;
     var file = File(FilePath.join(App.dataPath, 'downloading_tasks.json'));
     if (file.existsSync()) {
       try {
@@ -1799,6 +1883,13 @@ class LocalManager with ChangeNotifier {
   }
 
   int addTasks(Iterable<DownloadTask> tasks) {
+    if (_changingPath) {
+      Log.warning(
+        "LocalManager",
+        "Ignored adding download tasks while storage path change is in progress.",
+      );
+      return 0;
+    }
     final additions = tasks.toSet()..removeAll(downloadingTasks);
     if (additions.isEmpty) return 0;
     downloadingTasks.addAll(additions);
@@ -1806,6 +1897,7 @@ class LocalManager with ChangeNotifier {
       task.trackBackgroundTask(queued: true);
     }
     isDownloadQueuePaused = false;
+    _persistDownloadQueuePaused();
     notifyListeners();
     saveCurrentDownloadingTasks();
     scheduleDownloads();
@@ -1868,7 +1960,7 @@ class LocalManager with ChangeNotifier {
   void batchDeleteComics(
     List<LocalComic> comics, [
     bool removeFileOnDisk = true,
-    bool removeFavoriteAndHistory = false,
+    bool removeFavoriteAndHistory = true,
   ]) {
     if (comics.isEmpty) {
       return;

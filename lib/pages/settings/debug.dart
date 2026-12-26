@@ -1,7 +1,15 @@
 part of 'settings_page.dart';
 
 Future<void> showErrorLogDialog(BuildContext context) async {
-  final text = await Log.readErrorLogTail();
+  String text;
+  try {
+    text = await Log.readErrorLogTail();
+  } catch (e) {
+    if (context.mounted) {
+      context.showMessage(message: e.toString());
+    }
+    return;
+  }
   if (!context.mounted) return;
   await showDialog<void>(
     context: context,
@@ -125,7 +133,9 @@ class DebugPageState extends State<DebugPage> {
   Future<void> _cleanStagingDir() async {
     final running = LocalManager().downloadingTasks.any((t) => t.isRunning);
     if (running) {
-      context.showMessage(message: "Finish or pause active downloads first.");
+      context.showMessage(
+        message: "Finish or pause active downloads first.".tl,
+      );
       return;
     }
     try {
@@ -138,7 +148,7 @@ class DebugPageState extends State<DebugPage> {
         _stagingFiles = 0;
         _stagingBytes = 0;
       });
-      context.showMessage(message: "Staging cache cleared.");
+      context.showMessage(message: "Staging cache cleared.".tl);
     } catch (e) {
       if (mounted) context.showMessage(message: e.toString());
     }
@@ -148,18 +158,29 @@ class DebugPageState extends State<DebugPage> {
     return "${bytesToReadableString(bytesPerSec.round())}/s";
   }
 
+  String _storageModeText(bool isSaf, bool isStaging) {
+    if (!isSaf) return "Local Storage (NATIVE)".tl;
+    return isStaging
+        ? "SAF (Cache First, Batch Copy)".tl
+        : "SAF (Direct Write)".tl;
+  }
+
   String _buildDiagnosticSnapshot() {
     final lm = LocalManager();
     final tasks = lm.downloadingTasks;
     final runningTasks = tasks.where((t) => t.isRunning).toList();
     final totalSpeed = runningTasks.fold<int>(0, (sum, t) => sum + t.speed);
     final isSaf = lm.path.startsWith('android://');
+    final safMode = appdata.settings['safDownloadMode'] == 'staging'
+        ? 'staging'
+        : 'direct';
     final imageCache = PaintingBinding.instance.imageCache;
     final buf = StringBuffer()
       ..writeln("# Venera Prime Debug Snapshot")
       ..writeln("- Time: ${DateTime.now().toIso8601String()}")
       ..writeln("- Version: ${App.version}")
-      ..writeln("- Storage Mode: ${isSaf ? 'SAF' : 'NATIVE'}")
+      ..writeln("- CPU Cores: ${Platform.numberOfProcessors} (default half: ${Settings.defaultHalfCpuThreads})")
+      ..writeln("- Storage Mode: ${isSaf ? 'SAF ($safMode)' : 'NATIVE'}")
       ..writeln("- Local Path: ${lm.path}")
       ..writeln("- Default Path: $_defaultPath")
       ..writeln("- Data Path: ${App.dataPath}")
@@ -171,7 +192,7 @@ class DebugPageState extends State<DebugPage> {
         "- Queue: total=${tasks.length}, running=${runningTasks.length}, paused=${lm.isDownloadQueuePaused}, speed=${_formatSpeed(totalSpeed.toDouble())}",
       )
       ..writeln(
-        "- Download Settings: maxConcurrent=${lm.maxConcurrentDownloads}, threads=${appdata.settings['downloadThreads']}, prefetch=${appdata.settings['chapterPrefetchWindow']}",
+        "- Download Settings: maxConcurrent=${lm.maxConcurrentDownloads}, threads=${appdata.settings['downloadThreads']}, prefetch=${appdata.settings['chapterPrefetchWindow']}, safMode=$safMode, safDirectWrite=${appdata.settings['safDirectWriteThreads']}, safCopy=${appdata.settings['safCopyThreads']}",
       )
       ..writeln(
         "- Logs: normal=${bytesToReadableString(Log.normalLogSizeBytes())} (1MB cap), error=${bytesToReadableString(Log.errorLogSizeBytes())} (4MB cap), pending=${bytesToReadableString(Log.pendingLogBytes())}, total=${bytesToReadableString(Log.totalLogSizeBytes())}",
@@ -268,188 +289,13 @@ class DebugPageState extends State<DebugPage> {
     final runningTasks = tasks.where((t) => t.isRunning).toList();
     final totalSpeed = runningTasks.fold<int>(0, (sum, t) => sum + t.speed);
     final isSaf = lm.path.startsWith('android://');
+    final isStaging = appdata.settings['safDownloadMode'] == 'staging';
     final imageCache = PaintingBinding.instance.imageCache;
     final metrics = DownloadDebugStats.entries;
 
     return SmoothCustomScrollView(
       slivers: [
         SliverAppbar(title: Text("Debug".tl)),
-        SliverToBoxAdapter(
-          child: Column(
-            children: [
-              _sectionCard("Runtime & Storage Status", [
-                _kvRow("Version", App.version),
-                _kvRow(
-                  "Storage mode",
-                  isSaf ? "SAF (android:// + Staging)" : "NATIVE",
-                ),
-                _kvRow("Local path", lm.path),
-                _kvRow(
-                  "Default path",
-                  _defaultPath.isEmpty ? "Loading..." : _defaultPath,
-                ),
-                _kvRow("Data path", App.dataPath),
-                _kvRow("Cache path", App.cachePath),
-                _kvRow("Local comics", "${lm.count}"),
-                _kvRow(
-                  "Queue",
-                  "total ${tasks.length} / running ${runningTasks.length} / paused ${lm.isDownloadQueuePaused}",
-                ),
-                _kvRow(
-                  "Concurrency",
-                  "tasks ${lm.maxConcurrentDownloads} / threads ${appdata.settings['downloadThreads']} / prefetch ${appdata.settings['chapterPrefetchWindow']}",
-                ),
-              ]),
-              _sectionCard("Download & SAF Performance", [
-                _kvRow(
-                  "Live speed",
-                  "${_formatSpeed(totalSpeed.toDouble())} (${runningTasks.length} running)",
-                ),
-                _kvRow(
-                  "SAF staging",
-                  _stagingBytes == null
-                      ? "Tap Measure disk below"
-                      : "$_stagingFiles files / ${bytesToReadableString(_stagingBytes!)}",
-                ),
-                if (runningTasks.isNotEmpty) ...[
-                  const Divider(height: 12),
-                  for (final t in runningTasks.take(5))
-                    _kvRow(
-                      t.title,
-                      "${t.currentChapterLabel ?? t.message} · ${_formatSpeed(t.speed.toDouble())} · fail ${t.failures.length}",
-                    ),
-                ],
-                const Divider(height: 12),
-                Row(
-                  children: [
-                    Text(
-                      "Recent chapters (${metrics.length}/${DownloadDebugStats.maxEntries})",
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (metrics.isNotEmpty)
-                      TextButton(
-                        onPressed: () =>
-                            setState(() => DownloadDebugStats.clear()),
-                        child: const Text("Clear stats"),
-                      ),
-                  ],
-                ),
-                if (metrics.isEmpty)
-                  Text(
-                    "No completed chapters in this session yet.",
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: context.colorScheme.onSurfaceVariant,
-                    ),
-                  )
-                else
-                  for (final m in metrics.take(10))
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: SelectableText(
-                        "[${m.mode}] ${m.comicTitle} (${m.chapterId}) · ${m.pageCount}p ${bytesToReadableString(m.totalBytes)}\n"
-                        "  dl ${(m.downloadDurationMs / 1000).toStringAsFixed(1)}s (${_formatSpeed(m.downloadBytesPerSec)}) · "
-                        "write avg ${m.avgPageWriteMs.toStringAsFixed(1)}ms / p90 ${m.p90PageWriteMs.toStringAsFixed(1)}ms"
-                        "${m.safFlushDurationMs != null ? '\n  saf ${(m.safFlushDurationMs! / 1000).toStringAsFixed(1)}s (${_formatSpeed(m.safFlushBytesPerSec)}, x${m.safConcurrency ?? '-'})' : ''}"
-                        "\n  e2e ${_formatSpeed(m.endToEndBytesPerSec)} · peak ${_formatSpeed(m.peakBytesPerSec)} · retry ${m.retryCount} · skip ${m.skippedCount}",
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                    ),
-              ]),
-              _sectionCard("Logs, Memory & Cache", [
-                _kvRow(
-                  "logs.txt (1 MB)",
-                  bytesToReadableString(Log.normalLogSizeBytes()),
-                ),
-                _kvRow(
-                  "errors.txt (4 MB)",
-                  bytesToReadableString(Log.errorLogSizeBytes()),
-                ),
-                _kvRow(
-                  "Pending flush",
-                  bytesToReadableString(Log.pendingLogBytes()),
-                ),
-                _kvRow(
-                  "Session logs",
-                  "mem ${Log.logs.length}/500 · info ${Log.sessionInfoCount} · warn ${Log.sessionWarningCount} · err ${Log.sessionErrorCount} · net ${Log.sessionNetworkCount}",
-                ),
-                _kvRow(
-                  "ImageCache",
-                  "${imageCache.currentSize} items · ${bytesToReadableString(imageCache.currentSizeBytes)} / ${bytesToReadableString(imageCache.maximumSizeBytes)}",
-                ),
-                _kvRow(
-                  "Disk cache",
-                  _cacheBytes == null
-                      ? "Tap Measure disk below"
-                      : "$_cacheFiles files / ${bytesToReadableString(_cacheBytes!)}",
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    OutlinedButton(
-                      onPressed: _measuringDisk ? null : _refreshDiskSizes,
-                      child: Text(
-                        _measuringDisk ? "Measuring..." : "Measure disk",
-                      ),
-                    ),
-                    OutlinedButton(
-                      onPressed: () {
-                        Clipboard.setData(
-                          ClipboardData(text: _buildDiagnosticSnapshot()),
-                        );
-                        context.showMessage(message: "Snapshot copied");
-                      },
-                      child: const Text("Copy snapshot"),
-                    ),
-                    OutlinedButton(
-                      onPressed: () => showErrorLogDialog(context),
-                      child: Text("View error log".tl),
-                    ),
-                    OutlinedButton(
-                      onPressed: () async {
-                        await Log.flush();
-                        if (!mounted) return;
-                        setState(() {});
-                        context.showMessage(message: "Logs flushed");
-                      },
-                      child: const Text("Flush logs"),
-                    ),
-                    OutlinedButton(
-                      onPressed: () {
-                        Log.clear();
-                        setState(() {});
-                        context.showMessage(message: "Logs cleared");
-                      },
-                      child: const Text("Clear logs"),
-                    ),
-                    OutlinedButton(
-                      onPressed: () {
-                        PaintingBinding.instance.imageCache.clear();
-                        PaintingBinding.instance.imageCache.clearLiveImages();
-                        setState(() {});
-                        context.showMessage(message: "ImageCache cleared");
-                      },
-                      child: const Text("Clear ImageCache"),
-                    ),
-                    OutlinedButton(
-                      onPressed: _cleanStagingDir,
-                      child: const Text("Clean staging"),
-                    ),
-                  ],
-                ),
-              ]),
-            ],
-          ),
-        ),
         _SwitchSetting(
           title: "Record Network success logs".tl,
           subtitle:
@@ -493,9 +339,9 @@ class DebugPageState extends State<DebugPage> {
                   expands: true,
                   textAlign: TextAlign.start,
                   textAlignVertical: TextAlignVertical.top,
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    contentPadding: EdgeInsets.all(8),
+                  decoration: InputDecoration(
+                    border: const OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.all(8),
                   ),
                 ),
               ),
@@ -512,11 +358,11 @@ class DebugPageState extends State<DebugPage> {
                     });
                   }
                 },
-                child: const Text("Run"),
+                child: Text("Run".tl),
               ).toAlign(Alignment.centerRight).paddingRight(16),
-              const Text(
-                "Result",
-                style: TextStyle(fontSize: 16),
+              Text(
+                "Result".tl,
+                style: const TextStyle(fontSize: 16),
               ).toAlign(Alignment.centerLeft).paddingLeft(16),
               Container(
                 width: double.infinity,
@@ -530,6 +376,217 @@ class DebugPageState extends State<DebugPage> {
                   child: Text(result).paddingAll(4),
                 ),
               ),
+              const SizedBox(height: 8),
+              _sectionCard("Runtime & Storage Status".tl, [
+                _kvRow("Version".tl, App.version),
+                _kvRow("Storage mode".tl, _storageModeText(isSaf, isStaging)),
+                _kvRow("Local path".tl, lm.path),
+                _kvRow(
+                  "Default path".tl,
+                  _defaultPath.isEmpty ? "Loading...".tl : _defaultPath,
+                ),
+                _kvRow("Data path".tl, App.dataPath),
+                _kvRow("Cache path".tl, App.cachePath),
+                _kvRow("Local comics".tl, "${lm.count}"),
+                _kvRow(
+                  "Download queue".tl,
+                  "Total @total · Running @running · Paused @paused".tlParams({
+                    'total': tasks.length,
+                    'running': runningTasks.length,
+                    'paused': lm.isDownloadQueuePaused ? "Yes".tl : "No".tl,
+                  }),
+                ),
+                _kvRow(
+                  "Network concurrency".tl,
+                  "Comics @comics · Images/comic @images · Prefetch @prefetch"
+                      .tlParams({
+                        'comics': lm.maxConcurrentDownloads,
+                        'images': appdata.settings['downloadThreads'],
+                        'prefetch': appdata.settings['chapterPrefetchWindow'],
+                      }),
+                ),
+                if (App.isAndroid)
+                  _kvRow(
+                    "SAF write concurrency".tl,
+                    "Direct write @write · Batch copy @copy (@cores CPU cores)"
+                        .tlParams({
+                          'write': appdata.settings['safDirectWriteThreads'],
+                          'copy': appdata.settings['safCopyThreads'],
+                          'cores': Platform.numberOfProcessors,
+                        }),
+                  ),
+              ]),
+              _sectionCard("Download & SAF Performance".tl, [
+                _kvRow(
+                  "Live speed".tl,
+                  "@speed (@count running)".tlParams({
+                    'speed': _formatSpeed(totalSpeed.toDouble()),
+                    'count': runningTasks.length,
+                  }),
+                ),
+                _kvRow(
+                  "SAF staging cache".tl,
+                  _stagingBytes == null
+                      ? "Tap Measure disk below".tl
+                      : "@files files / @size".tlParams({
+                          'files': _stagingFiles!,
+                          'size': bytesToReadableString(_stagingBytes!),
+                        }),
+                ),
+                if (runningTasks.isNotEmpty) ...[
+                  const Divider(height: 12),
+                  for (final t in runningTasks.take(5))
+                    _kvRow(
+                      t.title,
+                      "${t.currentChapterLabel ?? t.message} · ${_formatSpeed(t.speed.toDouble())} · ${'Failed'.tl} ${t.failures.length}",
+                    ),
+                ],
+                const Divider(height: 12),
+                Row(
+                  children: [
+                    Text(
+                      "Recent chapters (@count/@max)".tlParams({
+                        'count': metrics.length,
+                        'max': DownloadDebugStats.maxEntries,
+                      }),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (metrics.isNotEmpty)
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => DownloadDebugStats.clear()),
+                        child: Text("Clear stats".tl),
+                      ),
+                  ],
+                ),
+                if (metrics.isEmpty)
+                  Text(
+                    "No completed chapters in this session yet.".tl,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.colorScheme.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  for (final m in metrics.take(10))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: SelectableText(
+                        "[${m.mode}] ${m.comicTitle} (${m.chapterId}) · ${m.pageCount}p ${bytesToReadableString(m.totalBytes)}\n"
+                        "  ${'Download'.tl} ${(m.downloadDurationMs / 1000).toStringAsFixed(1)}s (${_formatSpeed(m.downloadBytesPerSec)}) · "
+                        "${'Write avg'.tl} ${m.avgPageWriteMs.toStringAsFixed(1)}ms / P90 ${m.p90PageWriteMs.toStringAsFixed(1)}ms"
+                        "${m.safFlushDurationMs != null ? '\n  ${'SAF copy'.tl} ${(m.safFlushDurationMs! / 1000).toStringAsFixed(1)}s (${_formatSpeed(m.safFlushBytesPerSec)}, x${m.safConcurrency ?? '-'})' : ''}"
+                        "\n  ${'End-to-end'.tl} ${_formatSpeed(m.endToEndBytesPerSec)} · ${'Peak'.tl} ${_formatSpeed(m.peakBytesPerSec)} · ${'Retry'.tl} ${m.retryCount} · ${'Skipped'.tl} ${m.skippedCount}",
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+              ]),
+              _sectionCard("Logs, Memory & Cache".tl, [
+                _kvRow(
+                  "logs.txt (1 MB)",
+                  bytesToReadableString(Log.normalLogSizeBytes()),
+                ),
+                _kvRow(
+                  "errors.txt (4 MB)",
+                  bytesToReadableString(Log.errorLogSizeBytes()),
+                ),
+                _kvRow(
+                  "Pending flush".tl,
+                  bytesToReadableString(Log.pendingLogBytes()),
+                ),
+                _kvRow(
+                  "Session logs".tl,
+                  "Memory @mem/500 · Info @info · Warn @warn · Error @err · Network @net"
+                      .tlParams({
+                        'mem': Log.logs.length,
+                        'info': Log.sessionInfoCount,
+                        'warn': Log.sessionWarningCount,
+                        'err': Log.sessionErrorCount,
+                        'net': Log.sessionNetworkCount,
+                      }),
+                ),
+                _kvRow(
+                  "Image cache".tl,
+                  "@items items · @used / @max".tlParams({
+                    'items': imageCache.currentSize,
+                    'used': bytesToReadableString(imageCache.currentSizeBytes),
+                    'max': bytesToReadableString(imageCache.maximumSizeBytes),
+                  }),
+                ),
+                _kvRow(
+                  "Disk cache".tl,
+                  _cacheBytes == null
+                      ? "Tap Measure disk below".tl
+                      : "@files files / @size".tlParams({
+                          'files': _cacheFiles!,
+                          'size': bytesToReadableString(_cacheBytes!),
+                        }),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _measuringDisk ? null : _refreshDiskSizes,
+                      child: Text(
+                        _measuringDisk ? "Measuring...".tl : "Measure disk".tl,
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        Clipboard.setData(
+                          ClipboardData(text: _buildDiagnosticSnapshot()),
+                        );
+                        context.showMessage(message: "Snapshot copied".tl);
+                      },
+                      child: Text("Copy snapshot".tl),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => showErrorLogDialog(context),
+                      child: Text("View error log".tl),
+                    ),
+                    OutlinedButton(
+                      onPressed: () async {
+                        await Log.flush();
+                        if (!mounted) return;
+                        setState(() {});
+                        context.showMessage(message: "Logs flushed".tl);
+                      },
+                      child: Text("Flush logs".tl),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        Log.clear();
+                        setState(() {});
+                        context.showMessage(message: "Logs cleared".tl);
+                      },
+                      child: Text("Clear logs".tl),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        PaintingBinding.instance.imageCache.clear();
+                        PaintingBinding.instance.imageCache.clearLiveImages();
+                        setState(() {});
+                        context.showMessage(message: "Image cache cleared".tl);
+                      },
+                      child: Text("Clear image cache".tl),
+                    ),
+                    OutlinedButton(
+                      onPressed: _cleanStagingDir,
+                      child: Text("Clean staging cache".tl),
+                    ),
+                  ],
+                ),
+              ]),
+              const SizedBox(height: 16),
             ],
           ),
         ),

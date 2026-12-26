@@ -399,12 +399,15 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       );
       return;
     }
+    final mode = _isSafPath
+        ? (_useSafStaging ? 'SAF-Staging' : 'SAF-Direct')
+        : 'NATIVE';
     DownloadDebugStats.record(
       ChapterDownloadMetric(
         timestamp: DateTime.now(),
         comicTitle: title,
         chapterId: chapterId,
-        mode: _useSafStaging ? 'SAF-Staging' : 'NATIVE',
+        mode: mode,
         pageCount: _chapterDownloadedPages,
         totalBytes: _chapterDownloadedBytes,
         downloadDurationMs: downloadMs,
@@ -443,8 +446,27 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _pendingBatchStartTime = null;
   }
 
-  bool get _useSafStaging =>
+  bool get _isSafPath =>
       App.isAndroid && path != null && path!.startsWith('android://');
+
+  bool get _useSafStaging =>
+      _isSafPath && appdata.settings['safDownloadMode'] == 'staging';
+
+  int get _safCopyThreads {
+    final value = appdata.settings['safCopyThreads'];
+    if (value is! num || !value.isFinite) {
+      return Settings.defaultHalfCpuThreads;
+    }
+    return value.toInt().clamp(1, 8);
+  }
+
+  int get _safDirectWriteThreads {
+    final value = appdata.settings['safDirectWriteThreads'];
+    if (value is! num || !value.isFinite) {
+      return Settings.defaultHalfCpuThreads;
+    }
+    return value.toInt().clamp(1, 8);
+  }
 
   String get _stagingRootPath => FilePath.join(
     App.cachePath,
@@ -467,6 +489,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       LocalManager.getChapterDirectoryName(chapterId),
     );
   }
+
 
   Future<bool> _matchesDirectoryOwner(Directory dir) async {
     final file = dir.joinFile(_downloadInfoFileName);
@@ -502,6 +525,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     if (_cancelled || _committing) return;
     _cancelled = true;
     _safCopyCancelled = true;
+    _retryToken++;
     _prefetchGeneration++;
     _activeImageListRequest = null;
     _activeImageListChapterId = null;
@@ -520,7 +544,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         _pendingSafFlush = null;
       }
       await settled;
-      if (_useSafStaging) {
+      if (_isSafPath) {
         await Directory(_stagingRootPath).deleteIgnoreError(recursive: true);
       }
       final root = path;
@@ -573,6 +597,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   void pause() {
     _resumeRequested = false;
     _safCopyCancelled = true;
+    _retryToken++;
     _prefetchGeneration++;
     _activeImageListRequest = null;
     _activeImageListChapterId = null;
@@ -620,6 +645,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   final List<DownloadFailure> _failures = [];
 
   int _prefetchGeneration = 0;
+
+  int _retryToken = 0;
   Future<Res<List<String>>>? _activeImageListRequest;
   String? _activeImageListChapterId;
 
@@ -696,7 +723,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         await (await openFileAsync(
           FilePath.join(dirPath, '$pageIndex.png'),
         )).deleteIgnoreError();
-        if (_useSafStaging) {
+        if (_isSafPath) {
           final stgDirPath = _stagingChapterDirPath(chapterId);
           await File(
             FilePath.join(stgDirPath, '.$pageIndex.error.txt'),
@@ -708,6 +735,27 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       } catch (_) {}
       _failedPageIndexes[dirPath]?.remove(pageIndex);
     }
+  }
+
+  void _scheduleRetryCleanup(Future<void> Function() cleanup) {
+    final wasRunning = _isRunning;
+    if (wasRunning) {
+      pause();
+    }
+    final token = ++_retryToken;
+    unawaited(() async {
+      if (wasRunning) {
+        await settled;
+      }
+      if (_cancelled || token != _retryToken || _manualPaused) return;
+      await cleanup();
+      if (_cancelled || token != _retryToken || _manualPaused) return;
+      _isError = false;
+      _manualPaused = false;
+      await LocalManager().saveCurrentDownloadingTasks();
+      if (_cancelled || token != _retryToken || _manualPaused) return;
+      LocalManager().startTaskManually(this);
+    }());
   }
 
   @override
@@ -726,8 +774,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _removeFailureWhere((item) => item.matches(failure));
     _isError = false;
     _manualPaused = false;
-    LocalManager().saveCurrentDownloadingTasks();
-    LocalManager().startTaskManually(this);
+    _scheduleRetryCleanup(() async {});
   }
 
   void retryPage(String chapterId, int pageIndex) {
@@ -739,11 +786,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     );
     _isError = false;
     _manualPaused = false;
-    unawaited(
-      _deleteErrorMarkersForPages(chapterId, [pageIndex]).whenComplete(() {
-        LocalManager().saveCurrentDownloadingTasks();
-        LocalManager().startTaskManually(this);
-      }),
+    _scheduleRetryCleanup(
+      () => _deleteErrorMarkersForPages(chapterId, [pageIndex]),
     );
   }
 
@@ -771,11 +815,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
     _isError = false;
     _manualPaused = false;
-    unawaited(
-      _deleteErrorMarkersForPages(chapterId, failedPages).whenComplete(() {
-        LocalManager().saveCurrentDownloadingTasks();
-        LocalManager().startTaskManually(this);
-      }),
+    _scheduleRetryCleanup(
+      () => _deleteErrorMarkersForPages(chapterId, failedPages),
     );
   }
 
@@ -798,13 +839,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _refreshTotalCount();
     _isError = false;
     _manualPaused = false;
-    unawaited(() async {
+    _scheduleRetryCleanup(() async {
       for (final entry in byChapter.entries) {
         await _deleteErrorMarkersForPages(entry.key, entry.value);
       }
-      await LocalManager().saveCurrentDownloadingTasks();
-      LocalManager().startTaskManually(this);
-    }());
+    });
   }
 
   /// Appends additional chapter IDs to an existing task without interrupting
@@ -835,20 +874,40 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       _chapters = merged;
     }
 
-    final plannedSet = <String>{
-      ..._chapters!,
-      ..._plannedChapterIds,
-      ...additions,
-    };
-    if (orderedSourceIds != null && orderedSourceIds.isNotEmpty) {
-      final remaining = Set<String>.from(plannedSet);
+    if (_isRunning) {
+      // Keep the active cursor (_chapter) intact by appending newly added
+      // chapters after existing planned chapters instead of reordering before it.
+      final orderedAdditions =
+          orderedSourceIds != null && orderedSourceIds.isNotEmpty
+          ? [
+              for (final id in orderedSourceIds)
+                if (additions.contains(id)) id,
+              for (final id in additions)
+                if (!orderedSourceIds.contains(id)) id,
+            ]
+          : additions;
+      final plannedExisting = _plannedChapterIds.toSet();
       _plannedChapterIds = [
-        for (final id in orderedSourceIds)
-          if (remaining.remove(id)) id,
-        ...remaining,
+        ..._plannedChapterIds,
+        for (final id in orderedAdditions)
+          if (plannedExisting.add(id)) id,
       ];
     } else {
-      _plannedChapterIds = [..._plannedChapterIds, ...additions];
+      final plannedSet = <String>{
+        ..._chapters!,
+        ..._plannedChapterIds,
+        ...additions,
+      };
+      if (orderedSourceIds != null && orderedSourceIds.isNotEmpty) {
+        final remaining = Set<String>.from(plannedSet);
+        _plannedChapterIds = [
+          for (final id in orderedSourceIds)
+            if (remaining.remove(id)) id,
+          ...remaining,
+        ];
+      } else {
+        _plannedChapterIds = [..._plannedChapterIds, ...additions];
+      }
     }
 
     _refreshTotalCount();
@@ -1124,15 +1183,16 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     if (!await saveTo.exists()) {
       await saveTo.create(recursive: true);
     }
+    final isStagedDir = !saveTo.path.startsWith('android://') && _isSafPath;
     var file = await openFileAsync(FilePath.join(saveTo.path, "$index.png"));
-    if (!_useSafStaging) {
+    if (!isStagedDir) {
       await _recordNewFile(file);
     }
     await file.writeAsBytes(base64Decode(_skippedImagePlaceholderBase64));
     var errorFile = await openFileAsync(
       FilePath.join(saveTo.path, ".$index.error.txt"),
     );
-    if (!_useSafStaging) {
+    if (!isStagedDir) {
       await _recordNewFile(errorFile);
     }
     await errorFile.writeAsBytes(utf8.encode(error.toString()));
@@ -1195,7 +1255,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       count,
     );
     if (!includeStaging ||
-        !_useSafStaging ||
+        !_isSafPath ||
         !directoryPath.startsWith('android://')) {
       return safIndexes..removeAll(safFailed);
     }
@@ -1261,8 +1321,6 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       final isMarker = RegExp(r'^\.(\d+)\.error\.txt$').hasMatch(name);
       final pageIndex = _pageIndexFromName(name);
       if (!isMarker && pageIndex != null && safFailed.contains(pageIndex)) {
-        // Remove old placeholder/error marker on SAF so copyDirectoryToSafNative
-        // does not create a renamed duplicate like "1 (1).jpg".
         await (await openFileAsync(
           FilePath.join(safDirPath, '.$pageIndex.error.txt'),
         )).deleteIgnoreError();
@@ -1347,7 +1405,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     required int retries,
     required int skipped,
   }) async {
-    if (!_useSafStaging) return;
+    if (!_isSafPath) return;
     if (!await _hasStagingFiles(batchDirPath)) {
       await Directory(batchDirPath).deleteIgnoreError(recursive: true);
       return;
@@ -1356,6 +1414,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       return;
     }
     final safRootPath = path!;
+    final copyThreads = _safCopyThreads;
     try {
       final safRoot = await openDirectoryAsync(safRootPath);
       if (!await safRoot.exists()) {
@@ -1371,7 +1430,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       await copyDirectoryToSafNative(
         batchDirPath,
         safRootPath,
-        concurrency: 8,
+        concurrency: copyThreads,
         onProgress: (completedFiles, totalFiles, completedBytes, totalBytes) {
           if (totalBytes > flushedBytes) {
             flushedBytes = totalBytes;
@@ -1399,7 +1458,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
             p90PageWriteMs: p90WriteMs,
             safFlushDurationMs: flushWatch.elapsedMilliseconds,
             safFlushBytes: effectiveBytes,
-            safConcurrency: 8,
+            safConcurrency: copyThreads,
             endToEndDurationMs: e2eMs,
             peakBytesPerSec: peakBps,
             retryCount: retries,
@@ -1735,10 +1794,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _message = _formatDownloadProgressMessage();
     notifyListeners();
 
-    while (_chapter < _plannedChapterIds.length) {
-      final chapterId = _plannedChapterIds[_chapter];
-      _currentChapterId = chapterId;
-      _currentChapterOrder = _chapter + 1;
+    while (true) {
+      while (_chapter < _plannedChapterIds.length) {
+        final chapterId = _plannedChapterIds[_chapter];
+        _currentChapterId = chapterId;
+        _currentChapterOrder = _chapter + 1;
 
       if (_images![chapterId]?.isNotEmpty != true) {
         _message = comic!.chapters == null
@@ -1760,7 +1820,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
       var images = _images![chapterId]!;
       final safDirPath = _currentSaveDirectoryPath();
-      final saveTo = _useSafStaging
+      final chapterStaged = _useSafStaging;
+      final saveTo = chapterStaged
           ? Directory(_stagingChapterDirPath(chapterId))
           : await openDirectoryAsync(safDirPath);
       if (!await saveTo.exists()) {
@@ -1865,7 +1926,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         LocalManager().scheduleCurrentDownloadingTasksSave();
       }
       final hasStaged =
-          _useSafStaging &&
+          chapterStaged &&
           await _hasStagingFiles(_stagingChapterDirPath(chapterId));
       _finalizeChapterDownloadMetric(chapterId, staged: hasStaged);
       if (hasStaged) {
@@ -1896,59 +1957,68 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
       _index = 0;
       _chapter++;
-    }
+      }
 
-    if (_useSafStaging) {
-      _message = "Syncing to storage...";
-      notifyListeners();
-      try {
-        await _awaitPendingSafFlush();
-        if (!_isRunning || generation != _prefetchGeneration) return;
-        if (await _hasStagingFiles(_stagingFlushingPath)) {
-          await _flushBatchDirToSaf(
-            _stagingFlushingPath,
-            generation,
-            label: 'resume-flushing',
-            startTime: DateTime.now(),
-            downloadMs: 0,
-            pages: 0,
-            bytes: 0,
-            avgWriteMs: 0,
-            p90WriteMs: 0,
-            peakBps: 0,
-            retries: 0,
-            skipped: 0,
-          );
-          final error = _safFlushError;
-          if (error != null) {
-            _safFlushError = null;
-            throw error;
-          }
-        }
-        if (!_isRunning || generation != _prefetchGeneration) return;
-        if (await _hasStagingFiles(_stagingActivePath)) {
-          await _rotateAndStartSafBatchFlush(generation);
+      if (_isSafPath &&
+          (_pendingSafFlush != null ||
+              await _hasStagingFiles(_stagingFlushingPath) ||
+              await _hasStagingFiles(_stagingActivePath))) {
+        _message = "Syncing to storage...";
+        notifyListeners();
+        try {
           await _awaitPendingSafFlush();
+          if (!_isRunning || generation != _prefetchGeneration) return;
+          if (await _hasStagingFiles(_stagingFlushingPath)) {
+            await _flushBatchDirToSaf(
+              _stagingFlushingPath,
+              generation,
+              label: 'resume-flushing',
+              startTime: DateTime.now(),
+              downloadMs: 0,
+              pages: 0,
+              bytes: 0,
+              avgWriteMs: 0,
+              p90WriteMs: 0,
+              peakBps: 0,
+              retries: 0,
+              skipped: 0,
+            );
+            final error = _safFlushError;
+            if (error != null) {
+              _safFlushError = null;
+              throw error;
+            }
+          }
+          if (!_isRunning || generation != _prefetchGeneration) return;
+          if (await _hasStagingFiles(_stagingActivePath)) {
+            await _rotateAndStartSafBatchFlush(generation);
+            await _awaitPendingSafFlush();
+          }
+        } catch (e) {
+          _setError("Error: $e");
+          return;
         }
-      } catch (e) {
-        _setError("Error: $e");
+      }
+
+      final verified = await _scanChapters(includeStaging: false);
+      if (!_isRunning || generation != _prefetchGeneration) return;
+      if (_chapter < _plannedChapterIds.length) {
+        // Chapters were appended while verifying on disk; download them before committing.
+        continue;
+      }
+      var completionError = _downloadCompletionError(verified);
+      if (completionError != null) {
+        _setError(completionError);
         return;
       }
+      _committing = true;
+      break;
     }
 
-    final verified = await _scanChapters(includeStaging: false);
-    if (!_isRunning || generation != _prefetchGeneration) return;
-    var completionError = _downloadCompletionError(verified);
-    if (completionError != null) {
-      _setError(completionError);
-      return;
-    }
-
-    _committing = true;
     try {
       await LocalManager().completeTask(this);
       await _deleteDownloadInfo();
-      if (_useSafStaging) {
+      if (_isSafPath) {
         await Directory(_stagingRootPath).deleteIgnoreError(recursive: true);
       }
     } finally {
@@ -1974,6 +2044,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _message = message;
     notifyListeners();
     stopRecorder();
+    LocalManager().saveCurrentDownloadingTasks();
+    LocalManager().scheduleDownloads();
   }
 
   @override
@@ -1994,6 +2066,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       "chapterPageCounts": _chapterPageCounts,
       "failures": _failures.map((e) => e.toJson()).toList(),
       "manualPaused": _manualPaused,
+      "isError": _isError,
+      "message": _message,
       "path": path,
       "createdDirectory": _createdDownloadDirectory,
       "owner": _ownerToken,
@@ -2079,7 +2153,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       .._totalCount = json["totalCount"] ?? 0
       .._index = json["index"] ?? 0
       .._chapter = json["chapter"] ?? 0
-      .._manualPaused = json["manualPaused"] == true;
+      .._manualPaused = json["manualPaused"] == true
+      .._isError = json["isError"] == true;
+    if (task._isError && json["message"] is String) {
+      task._message = json["message"] as String;
+    }
     task._failures.addAll(restoredFailures);
     return task;
   }
@@ -2225,12 +2303,18 @@ class _ImageDownloadWrapper {
                 !checkMarker &&
                 known != null &&
                 !known.contains(name)) {
-              await parent.writeNewPage(name, bytes);
+              await parent.writeNewPage(
+                name,
+                bytes,
+                concurrency: task._safDirectWriteThreads,
+              );
               known.add(name);
               return;
             }
+            final isStagedDir =
+                !parent.path.startsWith('android://') && task._isSafPath;
             final file = await openFileAsync(FilePath.join(parent.path, name));
-            if (!task._useSafStaging) {
+            if (!isStagedDir) {
               await task._recordNewFile(file);
             }
             await writeDownloadedPage(
@@ -2392,6 +2476,7 @@ class ArchiveDownloadTask extends DownloadTask {
     _message = message;
     notifyListeners();
     Log.error("Download", message);
+    LocalManager().scheduleDownloads();
   }
 
   Future<void> _cleanupCreatedDirectory() async {

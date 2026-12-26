@@ -303,9 +303,15 @@ Future<void> copyDirectoryIsolate(
     if (needsSaf) {
       await SAFTaskWorker().init();
     }
-    await overrideIO(
-      () => copyDirectory(Directory(sourcePath), Directory(destPath)),
-    );
+    try {
+      await overrideIO(
+        () => copyDirectory(Directory(sourcePath), Directory(destPath)),
+      );
+    } finally {
+      if (needsSaf) {
+        SAFTaskWorker().dispose();
+      }
+    }
   });
 }
 
@@ -548,6 +554,11 @@ final class _IOOverrides extends IOOverrides {
 }
 
 bool get _usesAppSafOverrides => IOOverrides.current is _IOOverrides;
+
+/// True when a custom (typically test) [IOOverrides] is active rather than the
+/// app's own SAF [_IOOverrides].
+bool get hasCustomIOOverrides =>
+    IOOverrides.current != null && !_usesAppSafOverrides;
 
 /// Resolve a [File] without synchronous SAF queries when app IO overrides
 /// handle `android://` paths.

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'package:venera/foundation/app.dart';
+import 'package:venera/foundation/favorite_settings.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/reader_orientation_behavior.dart';
 import 'package:venera/utils/data_sync.dart';
@@ -127,6 +128,7 @@ class Appdata with Init {
   bool _matchesExpectedType(Object? expected, Object? value) {
     if (expected == null || value == null) return true;
     if (expected is bool) return value is bool;
+    if (expected is int) return value is int;
     if (expected is num) return value is num;
     if (expected is String) return value is String;
     if (expected is List) return value is List;
@@ -322,7 +324,7 @@ class Appdata with Init {
 
   /// Following fields are strictly local to the current installation even on
   /// manual full backup restores.
-  static const _localOnlyFields = ['deviceId'];
+  static const _localOnlyFields = ['deviceId', 'authorizationRequired'];
 
   /// Following fields are related to device-specific data and should not be synced.
   static const _disableSync = [
@@ -333,6 +335,9 @@ class Appdata with Init {
     "webdav",
     "disableSyncFields",
     "deviceId",
+    "safDownloadMode",
+    "safDirectWriteThreads",
+    "safCopyThreads",
     "rememberReaderOrientation",
     "rememberReaderOrientationPerComic",
     ReaderOrientationBehavior.settingKey,
@@ -355,9 +360,13 @@ class Appdata with Init {
       if (!restoreWebdav) 'webdav': settings._data['webdav'],
     };
     for (final key in _localOnlyFields) {
-      if ((currentLocalValues[key]?.toString().isNotEmpty ?? false) ||
-          data['settings'] is Map &&
-              (data['settings'] as Map).containsKey(key)) {
+      final current = currentLocalValues[key];
+      final hasCurrent = current is bool
+          ? current
+          : (current?.toString().isNotEmpty ?? false);
+      if (hasCurrent ||
+          (data['settings'] is Map &&
+              (data['settings'] as Map).containsKey(key))) {
         preserved.add(key);
       }
     }
@@ -408,6 +417,7 @@ class Appdata with Init {
               nextSettings[ReaderOrientationBehavior.settingKey],
             ).storageValue;
       }
+      FavoriteSettings.normalize(nextSettings);
     }
 
     for (final entry in currentLocalValues.entries) {
@@ -422,10 +432,10 @@ class Appdata with Init {
           .where((value) => value.length <= 4096)
           .take(50)
           .toList();
+    } else {
+      searchHistory = [];
     }
-    if (data.containsKey('searchRecords')) {
-      _restoreSearchRecords(data['searchRecords']);
-    }
+    _restoreSearchRecords(data['searchRecords']);
     if (persist) {
       saveData();
     }
@@ -467,6 +477,7 @@ class Appdata with Init {
           }
         }
       }
+      FavoriteSettings.normalize(this.settings._data);
     }
     // Remote files may be partially written or produced by an older version.
     // Ignore malformed history instead of crashing during startup sync.
@@ -536,6 +547,9 @@ class Appdata with Init {
             shouldSaveSettings = true;
           }
         }
+        if (FavoriteSettings.normalize(settings._data)) {
+          shouldSaveSettings = true;
+        }
       }
       _restoreSearchRecords(json is Map ? json['searchRecords'] : null);
       final loadedHistory = json is Map ? json['searchHistory'] : null;
@@ -604,6 +618,9 @@ class Settings with ChangeNotifier {
     notifyListeners();
   }
 
+  static int get defaultHalfCpuThreads =>
+      (Platform.numberOfProcessors ~/ 2).clamp(1, 8);
+
   final _data = defaultData();
 
   static Map<String, dynamic> defaultData() => <String, dynamic>{
@@ -647,11 +664,14 @@ class Settings with ChangeNotifier {
     'showBackgroundTaskButton': true,
     'autoUpdateComicSources': false,
     'downloadThreads': 5,
-    'maxConcurrentDownloads': 5,
-    'chapterPrefetchWindow': 1,
     'deleteLocalComicFiles': true,
     'deleteLocalComicFavoriteAndHistory': false,
     'logNetworkInfo': true,
+    'maxConcurrentDownloads': 5,
+    'chapterPrefetchWindow': 1,
+    'safDownloadMode': 'direct', // direct, staging
+    'safDirectWriteThreads': defaultHalfCpuThreads,
+    'safCopyThreads': defaultHalfCpuThreads,
     'enableLongPressToZoom': true,
     'longPressZoomPosition': "press", // press, center
     'checkUpdateOnStart': true,
@@ -660,7 +680,11 @@ class Settings with ChangeNotifier {
     'webdav': [], // empty means not configured
     "disableSyncFields": "", // "field1, field2, ..."
     'dataVersion': 0,
-    'quickFavorite': null,
+    FavoriteSettings.legacyQuickFavoriteKey: null,
+    FavoriteSettings.defaultFolderKey: null,
+    FavoriteButtonAction.settingKey:
+        FavoriteButtonAction.openPanelWithDefault.storageValue,
+    NewChapterBadgeMode.settingKey: NewChapterBadgeMode.followOnly.storageValue,
     'enableTurnPageByVolumeKey': true,
     'enableClockAndBatteryInfoInReader': true,
     'quickCollectImage': 'No', // No, DoubleTap, Swipe
@@ -679,6 +703,7 @@ class Settings with ChangeNotifier {
     'comicSourceOrder': <String>[],
     'preloadImageCount': 4,
     'followUpdatesFolder': null,
+    FavoriteSettings.followDisabledKey: false,
     'followUpdatesCheckOnStart': true,
     'followUpdatesCheckIntervalHours': 24,
     'followUpdatesCheckFixedTime': '',

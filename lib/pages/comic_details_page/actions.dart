@@ -3,6 +3,8 @@ part of 'comic_page.dart';
 abstract mixin class _ComicPageActions {
   void update();
 
+  void refreshLocalFavoriteState();
+
   ComicDetails get comic;
 
   ComicSource get comicSource => ComicSource.find(comic.sourceKey)!;
@@ -48,42 +50,88 @@ abstract mixin class _ComicPageActions {
     );
   }
 
-  void openFavPanel() {
-    showSideBar(
-      App.rootContext,
-      _FavoritePanel(
-        cid: comic.id,
-        type: comic.comicType,
-        isFavorite: isFavorite,
-        onFavorite: (local, network) {
-          if (network != null) {
-            isFavorite = network;
-          }
-          if (local != null) {
-            isAddToLocalFav = local;
-          }
-          update();
-        },
-        favoriteItem: _toFavoriteItem(),
-        updateTime: comic.findUpdateTime(),
-      ),
+  FavoriteUpdateMetadata _buildUpdateMetadata() {
+    final latest = resolveLatestChapter(comic);
+    return FavoriteUpdateMetadata(
+      updateTime: comic.findUpdateTime(),
+      chapterIds: comic.chapters?.ids.toList(),
+      latestChapterName: latest.title,
     );
   }
 
-  void quickFavorite() {
-    var folder = appdata.settings['quickFavorite'];
-    if (folder is! String) {
+  void onTapFavoriteButton() {
+    switch (FavoriteSettings.buttonAction) {
+      case FavoriteButtonAction.direct:
+        directFavorite();
+      case FavoriteButtonAction.openPanelWithDefault:
+        openFavPanel(autoSelectDefault: true);
+      case FavoriteButtonAction.openPanel:
+        openFavPanel(autoSelectDefault: false);
+    }
+  }
+
+  void openFavPanel({bool autoSelectDefault = false}) {
+    unawaited(
+      DataSync.runBatched(() async {
+        final metadata = _buildUpdateMetadata();
+        if (autoSelectDefault &&
+            !LocalFavoritesManager().isExist(comic.id, comic.comicType)) {
+          final manager = LocalFavoritesManager();
+          final defaultFolder = manager.getOrCreateDefaultFavoriteFolder();
+          manager.addComicWithMetadata(
+            defaultFolder,
+            _toFavoriteItem(),
+            metadata: metadata,
+          );
+          refreshLocalFavoriteState();
+          update();
+        }
+        await showSideBar(
+          App.rootContext,
+          _FavoritePanel(
+            cid: comic.id,
+            type: comic.comicType,
+            isFavorite: isFavorite,
+            onFavorite: (local, network) {
+              if (network != null) {
+                isFavorite = network;
+              }
+              if (local != null) {
+                isAddToLocalFav = local;
+              }
+              refreshLocalFavoriteState();
+              update();
+            },
+            favoriteItem: _toFavoriteItem(),
+            updateMetadata: metadata,
+          ),
+        );
+      }),
+    );
+  }
+
+  void directFavorite() {
+    final folder = LocalFavoritesManager().getOrCreateDefaultFavoriteFolder();
+    final manager = LocalFavoritesManager();
+    if (manager.comicExists(folder, comic.id, comic.comicType)) {
+      manager.deleteComicWithId(folder, comic.id, comic.comicType);
+      refreshLocalFavoriteState();
+      update();
+      App.rootContext.showMessage(
+        message: "Removed from @folder".tlParams({'folder': folder}),
+      );
       return;
     }
-    LocalFavoritesManager().addComic(
+    manager.addComicWithMetadata(
       folder,
       _toFavoriteItem(),
-      null,
-      comic.findUpdateTime(),
+      metadata: _buildUpdateMetadata(),
     );
-    isAddToLocalFav = true;
+    refreshLocalFavoriteState();
     update();
-    App.rootContext.showMessage(message: "Added".tl);
+    App.rootContext.showMessage(
+      message: "Added to @folder".tlParams({'folder': folder}),
+    );
   }
 
   void share() {
@@ -173,18 +221,50 @@ abstract mixin class _ComicPageActions {
           ),
         );
         if (selected == null || selected!.isEmpty) return;
-        final added = existingTask.appendChapters(
-          selected!.map((i) => comic.chapters!.ids.elementAt(i)).toList(),
-          comicDetails: comic,
-        );
-        if (added > 0) {
-          LocalManager().scheduleDownloads();
-          App.rootContext.showMessage(
-            message: "Appended @a chapters".tlParams({'a': added}),
+        final selectedIds = selected!
+            .map((i) => comic.chapters!.ids.elementAt(i))
+            .toList();
+        if (LocalManager().downloadingTasks.contains(existingTask) &&
+            !existingTask.isCommitting) {
+          final added = existingTask.appendChapters(
+            selectedIds,
+            comicDetails: comic,
           );
-        } else {
-          App.rootContext.showMessage(message: "No new chapters selected".tl);
+          if (added > 0) {
+            LocalManager().scheduleDownloads();
+            App.rootContext.showMessage(
+              message: "Appended @a chapters".tlParams({'a': added}),
+            );
+          } else {
+            App.rootContext.showMessage(message: "No new chapters selected".tl);
+          }
+          update();
+          return;
         }
+        // The original task finished while the selection sheet was open; start
+        // a fresh download task for the remaining selected chapters.
+        final latestLocal = LocalManager().find(comic.id, comic.comicType);
+        final remainingIds = selectedIds
+            .where(
+              (id) =>
+                  latestLocal == null ||
+                  !latestLocal.downloadedChapters.contains(id),
+            )
+            .toList();
+        if (remainingIds.isEmpty) {
+          App.rootContext.showMessage(message: "No new chapters selected".tl);
+          return;
+        }
+        var task = ImagesDownloadTask(
+          source: comicSource,
+          comicId: comic.id,
+          comic: comic,
+          chapters: remainingIds,
+        );
+        LocalManager().addTask(task);
+        App.rootContext.showMessage(
+          message: "Appended @a chapters".tlParams({'a': remainingIds.length}),
+        );
         update();
         return;
       }
@@ -367,6 +447,11 @@ abstract mixin class _ComicPageActions {
   void showMoreActions() {
     var context = App.rootContext;
     showMenuX(context, Offset(context.width - 16, context.padding.top), [
+      MenuEntry(
+        icon: Icons.bookmarks_outlined,
+        text: 'Select Favorite Folders'.tl,
+        onClick: () => openFavPanel(autoSelectDefault: false),
+      ),
       MenuEntry(
         icon: ReadLaterManager().contains(comic.id, comic.comicType)
             ? Icons.bookmark_remove_outlined
