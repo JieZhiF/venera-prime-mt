@@ -77,6 +77,33 @@ void main() {
     },
   );
 
+  test('MT build suffix is compared by numeric version only', () {
+    expect(isNewerAppVersion('2.8.8-MT', '2.8.7-MT'), isTrue);
+    expect(isNewerAppVersion('v2.8.8-MT', '2.8.7-MT'), isTrue);
+    expect(isNewerAppVersion('2.8.8', '2.8.7-MT'), isTrue);
+    expect(isNewerAppVersion('2.8.7-MT', '2.8.7-MT'), isFalse);
+    expect(isNewerAppVersion('2.8.6-MT', '2.8.7-MT'), isFalse);
+    expect(isNewerAppVersion('2.8.8-beta', '2.8.7-MT'), isFalse);
+  });
+
+  test('accept assets from the MT repository and parse MT release tags', () {
+    final parsed = LatestRelease.fromJson({
+      'tag_name': 'v2.8.8-MT',
+      'name': 'Venera Prime MT 2.8.8-MT',
+      'assets': [
+        {
+          'name': 'venera-prime-mt-2.8.8-MT-arm64-v8a.apk',
+          'browser_download_url':
+              'https://github.com/$appUpdateRepository/releases/download/v2.8.8-MT/venera-prime-mt-2.8.8-MT-arm64-v8a.apk',
+          'size': 4,
+        },
+      ],
+    });
+    expect(parsed.version, '2.8.8-MT');
+    expect(parsed.url, contains(appUpdateRepository));
+    expect(parsed.androidAsset(['arm64-v8a'])?.name, endsWith('arm64-v8a.apk'));
+  });
+
   group('download verification', () {
     late HttpServer server;
     late Directory dir;

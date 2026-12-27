@@ -7,6 +7,14 @@ import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/network/app_dio.dart';
 
+/// MT builds check this fork for updates; upstream URLs stay accepted so
+/// existing release-asset validation keeps working.
+const String appUpdateRepository = 'JieZhiF/venera-prime-mt';
+
+bool _isTrustedReleaseDownloadPath(String path) =>
+    path.startsWith('/venera-app/venera-prime/releases/download/') ||
+    path.startsWith('/$appUpdateRepository/releases/download/');
+
 class ReleaseAsset {
   const ReleaseAsset({
     required this.name,
@@ -31,7 +39,7 @@ class ReleaseAsset {
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.host != 'github.com' ||
-        !uri.path.startsWith('/venera-app/venera-prime/releases/download/')) {
+        !_isTrustedReleaseDownloadPath(uri.path)) {
       return null;
     }
     return ReleaseAsset(
@@ -68,7 +76,7 @@ class LatestRelease {
       body: data['body']?.toString().trim() ?? '',
       url:
           data['html_url']?.toString() ??
-          'https://github.com/venera-app/venera-prime/releases/latest',
+          'https://github.com/$appUpdateRepository/releases/latest',
       assets: [
         for (final entry
             in (data['assets'] as List? ?? const []).whereType<Map>())
@@ -102,12 +110,13 @@ class LatestRelease {
   }
 }
 
-/// Accept abbreviated versions and build metadata without throwing on tags.
-/// Prereleases are never offered as stable upgrades.
+/// Accept abbreviated versions, build metadata and the MT build suffix
+/// (`2.8.7-MT`) without throwing on tags. Other prereleases are never offered
+/// as stable upgrades.
 bool isNewerAppVersion(String candidate, String current) {
   List<int>? parse(String value) {
     final match = RegExp(
-      r'^[vV]?(\d+(?:\.\d+)*)(?:\+[^\s]+)?$',
+      r'^[vV]?(\d+(?:\.\d+)*)(?:-[mM][tT])?(?:\+[^\s]+)?$',
     ).firstMatch(value);
     return match?.group(1)?.split('.').map(int.parse).toList();
   }

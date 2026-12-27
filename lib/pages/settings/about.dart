@@ -115,7 +115,7 @@ Never _throwGithubApi403() {
 
 Future<LatestRelease?> checkUpdate() async {
   const url =
-      "https://api.github.com/repos/venera-app/venera-prime/releases/latest";
+      "https://api.github.com/repos/JieZhiF/venera-prime-mt/releases/latest";
   final Response<Map<String, dynamic>> res;
   try {
     res = await AppDio().get<Map<String, dynamic>>(
