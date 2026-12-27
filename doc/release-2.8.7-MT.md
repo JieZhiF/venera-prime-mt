@@ -30,11 +30,12 @@
 
 - 静态分析：本版涉及的 44 个 Dart 文件执行 `flutter analyze --no-pub`，0 个问题；检查更新改动涉及的 3 个文件另行分析，0 个问题。
 - 自动化测试：本版新增和相关的 26 个测试套件执行 `flutter test --no-pub`，150 项全部通过（均为单元/组件测试，使用模拟数据与模拟漫画源）；检查更新相关的 5 个测试文件另行运行，37 项通过、2 项跳过，其中新增 MT 版本号比较与 MT 仓库附件解析测试。尚未在本发布提交上重新运行完整测试集；此前在较早提交上运行完整测试集时存在 5 项与本改动无关的既有失败或超时。
-- 构建：仅构建并核验 Android `arm64-v8a` 正式签名 Release 包（`aapt2` 核验包名 `com.github.wgh136.venera.prime.mt`、版本 `2.8.7-MT`）。检查更新读取本仓库 Release 的网络请求未在真机上验证。
+- 构建：构建并核验 Android `arm64-v8a` 与 `armeabi-v7a` 正式签名 Release 包（`aapt2` 核验包名 `com.github.wgh136.venera.prime.mt`、版本 `2.8.7-MT`，versionCode 分别为 2872 与 2871；`apksigner` 核验两者使用同一 `CN=Venera Prime MT` 签名证书）。检查更新读取本仓库 Release 的网络请求未在真机上验证。
 - 真机：此前在小米平板 6（`23043RP34C`）上用较早构建确认过 SAF 取消清理耗时明显缩短；**本版 APK 的设置搜索、SAF 模式切换保护、冷启动恢复等改动尚未在真机上逐项验证**。
-- 未覆盖：`armeabi-v7a` / `x86_64` 包、iOS、macOS、Windows、Linux 未构建；真实第三方漫画源冷启动场景、WebDAV 真实账户、升级安装场景均未验证。
+- 未覆盖：`x86_64` 包、iOS、macOS、Windows、Linux 未构建；真实第三方漫画源冷启动场景、WebDAV 真实账户、升级安装场景均未验证。
 
 ## AI 参与披露
 
 - **AI 模型与工具**：`Gemini Neon (High)`（`Antigravity` 多代理并行实现与自测）、`Gemini Helium (High)`（代码评审）、`Claude Sonnet 5.5 (Medium)`（版本号修改、发布说明与发布流程）；具体版本号未提供。
 - **参与范围**：同步上游 `v2.8.6`；实现并评审上述全部修复与功能；编写和运行单元/组件测试；构建并核验 APK；起草本发布说明并执行发布。
+- **v7 追加参与**：DeepSeek Harness（模型 `deepseek-flash`，具体版本未提供）｜参与范围：核验并上传 `armeabi-v7a` APK，更新发布说明中的构建与未覆盖范围。
