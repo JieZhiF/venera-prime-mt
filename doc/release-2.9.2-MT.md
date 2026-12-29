@@ -1,6 +1,8 @@
 # Venera Prime 2.9.2-MT
 
 > **Venera Prime MT 2.9.2-MT**：基于 `v2.9.1-MT`（`85c9685`）的独立共存版本（包名 `com.github.wgh136.venera.prime.mt`，桌面图标与多任务全览标题均为 `Venera Prime MT`，可与官方版 `com.github.wgh136.venera.prime` 共存）。本版本为 MT 分支自行构建，非上游官方发布。
+>
+> **兼容性提示**：由于本版本更新了 Flutter、AGP / Gradle / Kotlin 及 PDFium 等构建组件，部分设备、系统版本或插件场景可能出现兼容性问题，欢迎反馈并附上版本号、设备/系统信息与相关日志。
 
 ## 本次更新
 
