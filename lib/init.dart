@@ -24,6 +24,7 @@ import 'package:venera/utils/app_links.dart';
 import 'package:venera/utils/handle_text_share.dart';
 import 'package:venera/utils/opencc.dart';
 import 'package:venera/utils/tags_translation.dart';
+import 'package:venera/utils/temp_cleanup.dart';
 import 'package:venera/utils/translations.dart';
 import 'foundation/appdata.dart';
 
@@ -104,6 +105,7 @@ Future<InitializationFailure?> init({bool waitForFirstFrame = true}) async {
   );
   CacheManager().setLimitSize(appdata.settings['cacheSize']);
   CacheMaintenanceService.instance.start();
+  unawaited(TempCleanup.sweepOnStartup());
   final sourcesReady = _scheduleStartupComicSourcesInitialization(
     waitForFirstFrame: waitForFirstFrame,
   );

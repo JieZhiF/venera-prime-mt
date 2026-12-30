@@ -160,8 +160,9 @@ void main() {
       }
 
       final initialLabel = bytesToReadableString(initialBytes);
-      await pumpUntilText('Local · $initialLabel');
-      expect(find.textContaining('Local · $initialLabel'), findsOneWidget);
+      await pumpUntilText(initialLabel);
+      expect(find.textContaining('Local'), findsWidgets);
+      expect(find.textContaining(initialLabel), findsOneWidget);
 
       // Write extra bytes without changing downloadedChapters and notify listeners.
       late int updatedBytes;
@@ -176,15 +177,17 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pump();
-      expect(find.textContaining('Local · $initialLabel'), findsOneWidget);
+      expect(find.textContaining('Local'), findsWidgets);
+      expect(find.textContaining(initialLabel), findsOneWidget);
 
       // Changing downloadedChapters invalidates the size cache key and recomputes.
       await tester.runAsync(() async {
         await local.add(makeComic(['first', 'second']));
       });
       final updatedLabel = bytesToReadableString(updatedBytes);
-      await pumpUntilText('Local · $updatedLabel');
-      expect(find.textContaining('Local · $updatedLabel'), findsOneWidget);
+      await pumpUntilText(updatedLabel);
+      expect(find.textContaining('Local'), findsWidgets);
+      expect(find.textContaining(updatedLabel), findsOneWidget);
 
       // Reopening LocalComicsPage after clearing memory cache restores from implicitData.
       await tester.runAsync(() async {
@@ -201,8 +204,9 @@ void main() {
           home: const LocalComicsPage(),
         ),
       );
-      await pumpUntilText('Local · $updatedLabel');
-      expect(find.textContaining('Local · $updatedLabel'), findsOneWidget);
+      await pumpUntilText(updatedLabel);
+      expect(find.textContaining('Local'), findsWidgets);
+      expect(find.textContaining(updatedLabel), findsOneWidget);
 
       // Failed size calculation retries on the next update() once directory returns.
       final backupDir = '${baseComic.baseDir}_bak';
@@ -218,8 +222,9 @@ void main() {
         local.notifyListeners();
       });
       final finalLabel = bytesToReadableString(updatedBytes + 8192);
-      await pumpUntilText('Local · $finalLabel');
-      expect(find.textContaining('Local · $finalLabel'), findsOneWidget);
+      await pumpUntilText(finalLabel);
+      expect(find.textContaining('Local'), findsWidgets);
+      expect(find.textContaining(finalLabel), findsOneWidget);
 
       expect(appdata.implicitData['local_comic_sizes'], isA<Map>());
       expect(tester.takeException(), isNull);

@@ -9,6 +9,7 @@ import 'package:venera/utils/file_type.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/natural_sort.dart';
 import 'package:venera/utils/archive_security.dart';
+import 'package:venera/utils/temp_cleanup.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 class ComicMetaData {
@@ -138,6 +139,14 @@ class ComicChapter {
   ComicChapter({required this.title, required this.start, required this.end});
 }
 
+/// Thrown when the caller cancels an in-progress archive import.
+class CBZImportCancelledException implements Exception {
+  const CBZImportCancelledException();
+
+  @override
+  String toString() => 'Archive import cancelled';
+}
+
 /// Comic Book Archive. Currently supports CBZ, ZIP and 7Z formats.
 abstract class CBZ {
   static Future<FileType> checkType(File file) async {
@@ -153,7 +162,36 @@ abstract class CBZ {
     await ArchiveSecurity.extract(file, out);
   }
 
-  static Future<LocalComic> import(File file) async {
+  static Future<LocalComic> import(
+    File file, {
+    bool Function()? isCancelled,
+  }) => TempCleanup.runWithActiveTask(TempTaskKind.importComic, () async {
+    final staged = await importStaged(file, isCancelled: isCancelled);
+    CommittedImportDir? committed;
+    try {
+      committed = await TempCleanup.commitStagedComic(staged);
+      if (isCancelled?.call() == true) {
+        await committed.rollback();
+        throw const CBZImportCancelledException();
+      }
+      await committed.finalize();
+      return staged.comic;
+    } catch (_) {
+      if (committed != null) {
+        await committed.rollback();
+      }
+      await TempCleanup.deleteStagedPath(staged.stagedDirPath);
+      rethrow;
+    }
+  });
+
+  /// Extracts and writes archive contents into a staging directory inside
+  /// [LocalManager.path] so callers can atomically commit right before
+  /// registering in the database or clean up cleanly on cancellation.
+  static Future<StagedImportComic> importStaged(
+    File file, {
+    bool Function()? isCancelled,
+  }) async {
     final extractionRoot = Directory(
       FilePath.join(
         App.cachePath,
@@ -161,19 +199,32 @@ abstract class CBZ {
       ),
     );
     try {
-      return await _importFromDirectory(file, extractionRoot);
+      return await _importFromDirectory(
+        file,
+        extractionRoot,
+        isCancelled: isCancelled,
+      );
     } finally {
       await extractionRoot.deleteIgnoreError(recursive: true);
     }
   }
 
-  static Future<LocalComic> _importFromDirectory(
+  static void _checkImportCancelled(bool Function()? isCancelled) {
+    if (isCancelled?.call() == true) {
+      throw const CBZImportCancelledException();
+    }
+  }
+
+  static Future<StagedImportComic> _importFromDirectory(
     File file,
-    Directory extractionRoot,
-  ) async {
+    Directory extractionRoot, {
+    bool Function()? isCancelled,
+  }) async {
+    _checkImportCancelled(isCancelled);
     var cache = extractionRoot;
     await cache.create(recursive: true);
     await extractArchive(file, cache);
+    _checkImportCancelled(isCancelled);
     var f = cache.listSync();
     if (f.length == 1 && f.first is Directory) {
       cache = f.first as Directory;
@@ -258,22 +309,34 @@ abstract class CBZ {
       );
     }
 
+    final targetDirName = sanitizeFileName(metaData.title);
+    final finalDest = Directory(
+      FilePath.join(LocalManager().path, targetDirName),
+    );
+    if (finalDest.existsSync()) {
+      throw Exception('Target directory already exists: ${finalDest.name}');
+    }
     Map<String, String>? cpMap;
-    var dest = Directory(
-      FilePath.join(LocalManager().path, sanitizeFileName(metaData.title)),
+    final stagingDir = Directory(
+      TempCleanup.allocateStagingDirPath(LocalManager().path),
     );
     var destinationCreated = false;
     try {
-      dest.createSync();
+      _checkImportCancelled(isCancelled);
+      stagingDir.createSync();
       destinationCreated = true;
       await coverFile.copyMem(
-        FilePath.join(dest.path, 'cover.${coverFile.extension}'),
+        FilePath.join(stagingDir.path, 'cover.${coverFile.extension}'),
       );
       if (metaData.chapters == null) {
         for (var i = 0; i < files.length; i++) {
+          _checkImportCancelled(isCancelled);
           var src = files[i];
           var dst = File(
-            FilePath.join(dest.path, '${i + 1}.${src.path.split('.').last}'),
+            FilePath.join(
+              stagingDir.path,
+              '${i + 1}.${src.path.split('.').last}',
+            ),
           );
           await src.copyMem(dst.path);
         }
@@ -285,27 +348,33 @@ abstract class CBZ {
             chapter.end,
           );
         }
-        int i = 0;
+        int chapterIndex = 0;
         cpMap = <String, String>{};
         for (var chapter in chapters.entries) {
-          cpMap[i.toString()] = chapter.key;
-          var chapterDir = Directory(FilePath.join(dest.path, i.toString()));
+          _checkImportCancelled(isCancelled);
+          cpMap[chapterIndex.toString()] = chapter.key;
+          var chapterDir = Directory(
+            FilePath.join(stagingDir.path, chapterIndex.toString()),
+          );
           chapterDir.createSync();
-          for (var i = 0; i < chapter.value.length; i++) {
-            var src = chapter.value[i];
+          for (var j = 0; j < chapter.value.length; j++) {
+            _checkImportCancelled(isCancelled);
+            var src = chapter.value[j];
             var dst = File(
               FilePath.join(
                 chapterDir.path,
-                '${i + 1}.${src.path.split('.').last}',
+                '${j + 1}.${src.path.split('.').last}',
               ),
             );
             await src.copyMem(dst.path);
           }
+          chapterIndex++;
         }
       }
+      _checkImportCancelled(isCancelled);
     } catch (_) {
       if (destinationCreated) {
-        await dest.deleteIgnoreError(recursive: true);
+        await stagingDir.deleteIgnoreError(recursive: true);
       }
       rethrow;
     }
@@ -316,16 +385,22 @@ abstract class CBZ {
       descriptionText: metaData.description,
       tags: metaData.tags,
       comicType: ComicType.local,
-      directory: dest.name,
+      directory: targetDirName,
       chapters: ComicChapters.fromJsonOrNull(cpMap),
       downloadedChapters: cpMap?.keys.toList() ?? [],
       cover: 'cover.${coverFile.extension}',
       createdAt: DateTime.now(),
     );
-    return comic;
+    return StagedImportComic(
+      comic: comic,
+      stagedDirPath: stagingDir.path,
+      targetDirName: targetDirName,
+      requiresRename: true,
+    );
   }
 
-  static Future<File> export(LocalComic comic, String outFilePath) async {
+  static Future<File> export(LocalComic comic, String outFilePath) =>
+      TempCleanup.runWithActiveTask(TempTaskKind.exportComic, () async {
     var cache = Directory(FilePath.join(App.cachePath, 'cbz_export'));
     if (cache.existsSync()) cache.deleteSync(recursive: true);
     cache.createSync();
@@ -393,7 +468,7 @@ abstract class CBZ {
     await _compress(cache.path, cbz.path);
     cache.deleteSync(recursive: true);
     return cbz;
-  }
+  });
 
   static String _buildComicInfoXml(ComicMetaData data) {
     final buffer = StringBuffer();

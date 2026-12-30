@@ -20,6 +20,7 @@ import 'package:zip_flutter/zip_flutter.dart';
 
 import 'download_backup.dart';
 import 'io.dart';
+import 'temp_cleanup.dart';
 
 String _safeImportedTable(String name) {
   if (name.isEmpty ||
@@ -33,7 +34,7 @@ String _safeImportedTable(String name) {
 Future<File> exportAppData([
   bool sync = true,
   bool includeDownloads = false,
-]) async {
+]) => TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
   // Manual backups include migration settings; sync keeps device-local fields.
   await appdata.saveData(false);
   var time = DateTime.now().microsecondsSinceEpoch;
@@ -162,7 +163,7 @@ Future<File> exportAppData([
     rethrow;
   }
   return cacheFile;
-}
+});
 
 class ImportAppDataResult {
   const ImportAppDataResult({
@@ -184,7 +185,7 @@ Future<List<String>> importAppData(File file, {bool sync = false}) async {
 Future<ImportAppDataResult> importAppDataWithReport(
   File file, {
   bool sync = false,
-}) async {
+}) => TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
   var cacheDirPath = FilePath.join(
     App.cachePath,
     'temp_data_${DateTime.now().microsecondsSinceEpoch}',
@@ -252,7 +253,7 @@ Future<ImportAppDataResult> importAppDataWithReport(
   } finally {
     await cacheDir.deleteIgnoreError(recursive: true);
   }
-}
+});
 
 void _validateBackupManifest(Directory staging) {
   final manifest = staging.joinFile('manifest.json');
@@ -465,7 +466,8 @@ Future<SettingsRestoreReport?> _commitBackup(
   }
 }
 
-Future<void> importPicaData(File file) async {
+Future<void> importPicaData(File file) =>
+    TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
   var cacheDirPath = FilePath.join(
     App.cachePath,
     'temp_data_${DateTime.now().microsecondsSinceEpoch}',
@@ -660,4 +662,4 @@ Future<void> importPicaData(File file) async {
   } finally {
     cacheDir.deleteIgnoreError(recursive: true);
   }
-}
+});

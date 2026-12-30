@@ -334,6 +334,7 @@ class LocalManager with ChangeNotifier {
           return true;
         }
       } else if (entity is Directory) {
+        if (entity.name.startsWith(importStagingPrefix)) continue;
         try {
           await for (final child in entity.list(followLinks: false)) {
             if (child is File) {
@@ -1287,7 +1288,9 @@ class LocalManager with ChangeNotifier {
           canceled: true,
         );
       }
-      if (entity is! Directory || await _isSymlink(entity)) {
+      if (entity is! Directory ||
+          entity.name.startsWith(importStagingPrefix) ||
+          await _isSymlink(entity)) {
         continue;
       }
       comicDirs.add(entity);
@@ -2400,6 +2403,7 @@ class LocalManager with ChangeNotifier {
   bool isManagedPath(String candidate) => _isManagedPath(candidate);
 
   static const chapterMapFileName = 'venera_chapters.json';
+  static const importStagingPrefix = '.venera_importing_';
 
   static const _maxChapterMapBytes = 2 * 1024 * 1024;
 

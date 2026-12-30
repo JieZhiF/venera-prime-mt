@@ -18,6 +18,7 @@ import 'cbz.dart';
 import 'io.dart';
 import 'natural_sort.dart';
 import 'pdf_import.dart';
+import 'temp_cleanup.dart';
 
 class _ImportDialogSession {
   _ImportDialogSession({bool withProgress = false}) {
@@ -84,7 +85,10 @@ class ImportComic {
     }
     _importing = true;
     try {
-      return await withLibraryLock(action);
+      return await TempCleanup.runWithActiveTask(
+        TempTaskKind.importComic,
+        () => withLibraryLock(action),
+      );
     } finally {
       _importing = false;
     }
@@ -104,23 +108,38 @@ class ImportComic {
     final session = _beginSession();
     if (session == null) return false;
     final controller = session.controller;
+    StagedImportComic? staged;
+    final committedDirs = <String>{};
     try {
-      final comic = await CBZ.import(File(file.path));
+      staged = await CBZ.importStaged(
+        File(file.path),
+        isCancelled: () => session.cancelled,
+      );
       if (session.cancelled) return false;
       return await registerComics(
         {
-          selectedFolder: [comic],
+          selectedFolder: [staged.comic],
         },
         false,
         controller: controller,
         isCancelled: () => session.cancelled,
+        stagedByDir: {path_utils.canonicalize(staged.comic.baseDir): staged},
+        onComicRegistered: committedDirs.add,
       );
+    } on CBZImportCancelledException {
+      return false;
     } catch (error, stack) {
       controller.fail(error);
       Log.error('Import Comic', error, stack);
       App.rootContext.showMessage(message: formatUserError(error));
       return false;
     } finally {
+      if (staged != null) {
+        await TempCleanup.cleanupUncommittedStaged(
+          [staged],
+          committedCanonicalDirs: committedDirs,
+        );
+      }
       controller.close();
     }
   }
@@ -132,6 +151,9 @@ class ImportComic {
     final session = _beginSession(withProgress: true);
     if (session == null) return false;
     final controller = session.controller;
+    final stagedItems = <StagedImportComic>[];
+    final stagedByDir = <String, StagedImportComic>{};
+    final committedDirs = <String>{};
     try {
       const supported = ['cbz', 'zip', '7z', 'cb7'];
       final files = (await dir.list().toList())
@@ -143,7 +165,15 @@ class ImportComic {
         if (session.cancelled) return false;
         final file = files[i];
         try {
-          comics.add(await CBZ.import(file));
+          final staged = await CBZ.importStaged(
+            file,
+            isCancelled: () => session.cancelled,
+          );
+          stagedItems.add(staged);
+          stagedByDir[path_utils.canonicalize(staged.comic.baseDir)] = staged;
+          comics.add(staged.comic);
+        } on CBZImportCancelledException {
+          return false;
         } catch (error, stack) {
           controller.addError('${file.name}: $error');
           Log.error('Import Comic', error, stack);
@@ -154,18 +184,25 @@ class ImportComic {
       if (comics.isEmpty) {
         controller.addError('No valid comics found'.tl);
         App.rootContext.showMessage(message: 'No valid comics found'.tl);
+        return false;
       }
       return await registerComics(
         {selectedFolder: comics},
         false,
         controller: controller,
         isCancelled: () => session.cancelled,
+        stagedByDir: stagedByDir,
+        onComicRegistered: committedDirs.add,
       );
     } catch (error, stack) {
       controller.fail(error);
       Log.error('Import Comic', error, stack);
       return false;
     } finally {
+      await TempCleanup.cleanupUncommittedStaged(
+        stagedItems,
+        committedCanonicalDirs: committedDirs,
+      );
       controller.close();
     }
   }
@@ -289,11 +326,11 @@ class ImportComic {
     final session = _beginSession(withProgress: true);
     if (session == null) return false;
     final controller = session.controller;
-    LocalComic? importedComic;
-    var registered = false;
+    StagedImportComic? staged;
+    final committedDirs = <String>{};
     var passwordAttempt = 0;
     try {
-      final comic = await PdfImport.import(
+      staged = await PdfImport.importStaged(
         File(file.path),
         onProgress: (current, total) {
           if (total > 0) {
@@ -306,18 +343,17 @@ class ImportComic {
           wrongPassword: passwordAttempt++ > 0,
         ),
       );
-      importedComic = comic;
       if (session.cancelled) return false;
-      final ok = await registerComics(
+      return await registerComics(
         {
-          selectedFolder: [comic],
+          selectedFolder: [staged.comic],
         },
         false,
         controller: controller,
         isCancelled: () => session.cancelled,
+        stagedByDir: {path_utils.canonicalize(staged.comic.baseDir): staged},
+        onComicRegistered: committedDirs.add,
       );
-      registered = ok;
-      return ok;
     } on PdfImportCancelledException {
       return false;
     } on PdfPasswordRequiredException {
@@ -334,8 +370,11 @@ class ImportComic {
       App.rootContext.showMessage(message: formatUserError(error));
       return false;
     } finally {
-      if (!registered && importedComic != null) {
-        await Directory(importedComic.baseDir).deleteIgnoreError(recursive: true);
+      if (staged != null) {
+        await TempCleanup.cleanupUncommittedStaged(
+          [staged],
+          committedCanonicalDirs: committedDirs,
+        );
       }
       // Keep FileSelectResult alive until import completes so its finalizer
       // cannot delete a cached copy while PDFium is still reading it.
@@ -354,8 +393,10 @@ class ImportComic {
     if (session == null) return false;
     final controller = session.controller;
     final comics = <LocalComic>[];
+    final stagedItems = <StagedImportComic>[];
+    final stagedByDir = <String, StagedImportComic>{};
+    final committedDirs = <String>{};
     final passwordProtectedFiles = <String>[];
-    var registered = false;
     try {
       final files = (await dir.list().toList())
           .whereType<File>()
@@ -366,17 +407,18 @@ class ImportComic {
         if (session.cancelled) return false;
         final file = files[i];
         try {
-          comics.add(
-            await PdfImport.import(
-              file,
-              onProgress: (current, total) {
-                if (total > 0) {
-                  controller.setProgress((i + current / total) / files.length);
-                }
-              },
-              isCancelled: () => session.cancelled,
-            ),
+          final staged = await PdfImport.importStaged(
+            file,
+            onProgress: (current, total) {
+              if (total > 0) {
+                controller.setProgress((i + current / total) / files.length);
+              }
+            },
+            isCancelled: () => session.cancelled,
           );
+          stagedItems.add(staged);
+          stagedByDir[path_utils.canonicalize(staged.comic.baseDir)] = staged;
+          comics.add(staged.comic);
         } on PdfImportCancelledException {
           return false;
         } on PdfPasswordRequiredException {
@@ -407,8 +449,9 @@ class ImportComic {
         false,
         controller: controller,
         isCancelled: () => session.cancelled,
+        stagedByDir: stagedByDir,
+        onComicRegistered: committedDirs.add,
       );
-      registered = ok;
       if (!session.cancelled && passwordProtectedFiles.isNotEmpty) {
         await _showPasswordProtectedPdfNotice(passwordProtectedFiles);
       }
@@ -418,11 +461,10 @@ class ImportComic {
       Log.error('Import Comic', error, stack);
       return false;
     } finally {
-      if (!registered && comics.isNotEmpty) {
-        for (final comic in comics) {
-          await Directory(comic.baseDir).deleteIgnoreError(recursive: true);
-        }
-      }
+      await TempCleanup.cleanupUncommittedStaged(
+        stagedItems,
+        committedCanonicalDirs: committedDirs,
+      );
       controller.close();
     }
   }
@@ -532,10 +574,6 @@ class ImportComic {
           break;
         }
         imported[folderName] = validComics;
-        if (validComics.isNotEmpty &&
-            !LocalFavoritesManager().existsFolder(folderName)) {
-          LocalFavoritesManager().createFolder(folderName);
-        }
       }
       db.dispose();
       openedDatabase = null;
@@ -821,36 +859,31 @@ class ImportComic {
     );
   }
 
-  static Future<Map<String, String>> _copyDirectories(
-    Map<String, dynamic> data,
+  static Future<String> _copySingleDirectory(
+    Map<String, String> data,
   ) async {
     return overrideIO(() async {
-      var toBeCopied = data['toBeCopied'] as List<String>;
-      var destination = data['destination'] as String;
-      Map<String, String> result = {};
-      for (var dir in toBeCopied) {
-        var source = Directory(dir);
-        var dest = Directory("$destination/${source.name}");
-        if (dest.existsSync()) {
-          // The destination directory already exists, and it is not managed by the app.
-          // Rename the old directory to avoid conflicts.
-          Log.info(
-            "Import Comic",
-            "Directory already exists: ${source.name}\nRenaming the old directory.",
-          );
-          dest.renameSync(
-            findValidDirectoryName(dest.parent.path, "${dest.path}_old"),
-          );
-        }
-        dest.createSync();
-        await copyDirectory(source, dest);
-        result[source.path] = dest.path;
+      final source = Directory(data['source']!);
+      final staging = Directory(data['staging']!);
+      staging.createSync();
+      try {
+        await copyDirectory(source, staging);
+        return staging.path;
+      } catch (_) {
+        await staging.deleteIgnoreError(recursive: true);
+        rethrow;
       }
-      return result;
     });
   }
 
-  Future<Map<String?, List<LocalComic>>> _copyComicsToLocalDir(
+  Future<
+    ({
+      Map<String?, List<LocalComic>> comics,
+      Map<String, StagedImportComic> stagedByDir,
+      bool failed,
+    })
+  >
+  _copyComicsToLocalDir(
     Map<String?, List<LocalComic>> comics, {
     LoadingDialogController? controller,
     bool Function()? isCancelled,
@@ -864,9 +897,11 @@ class ImportComic {
     }
 
     Map<String?, List<LocalComic>> result = {};
+    final stagedByDir = <String, StagedImportComic>{};
+    var copyIndex = 0;
     for (var favoriteFolder in comics.keys) {
       if (isCancelled?.call() == true) {
-        return result;
+        return (comics: result, stagedByDir: stagedByDir, failed: false);
       }
       result[favoriteFolder] = comics[favoriteFolder]!
           .where(isInLocalStorage)
@@ -878,43 +913,57 @@ class ImportComic {
       }
 
       try {
-        // copy the comics to the local directory
-        var pathMap = await compute<Map<String, dynamic>, Map<String, String>>(
-          _copyDirectories,
-          {
-            'toBeCopied': comics[favoriteFolder]!
-                .map((e) => e.directory)
-                .toList(),
-            'destination': destPath,
-          },
-        );
-        //Construct a new object since LocalComic.directory is a final String
+        // Stage each comic individually so cancellation stops copying
+        // remaining directories immediately.
         for (var c in comics[favoriteFolder]!) {
-          result[favoriteFolder]!.add(
-            LocalComic(
-              id: c.id,
-              title: c.title,
-              subtitle: c.subtitle,
-              descriptionText: c.descriptionText,
-              tags: c.tags,
-              directory: pathMap[c.directory]!,
-              chapters: c.chapters,
-              cover: c.cover,
-              comicType: c.comicType,
-              downloadedChapters: c.downloadedChapters,
-              createdAt: c.createdAt,
-              managedByApp: true,
-            ),
+          if (isCancelled?.call() == true) {
+            return (comics: result, stagedByDir: stagedByDir, failed: false);
+          }
+          final targetName = sanitizeFileName(Directory(c.directory).name);
+          final stagedPath = TempCleanup.allocateStagingDirPath(
+            destPath,
+            copyIndex++,
+          );
+          await compute<Map<String, String>, String>(_copySingleDirectory, {
+            'source': c.directory,
+            'staging': stagedPath,
+          });
+          final copiedComic = LocalComic(
+            id: c.id,
+            title: c.title,
+            subtitle: c.subtitle,
+            descriptionText: c.descriptionText,
+            tags: c.tags,
+            directory: stagedPath,
+            chapters: c.chapters,
+            cover: c.cover,
+            comicType: c.comicType,
+            downloadedChapters: c.downloadedChapters,
+            createdAt: c.createdAt,
+            managedByApp: true,
+          );
+          result[favoriteFolder]!.add(copiedComic);
+          stagedByDir[path_utils.canonicalize(stagedPath)] = StagedImportComic(
+            comic: copiedComic,
+            stagedDirPath: stagedPath,
+            targetDirName: targetName,
+            requiresRename: true,
           );
         }
       } catch (e, s) {
+        await TempCleanup.cleanupUncommittedStaged(stagedByDir.values);
+        stagedByDir.clear();
         controller?.addError(e);
         App.rootContext.showMessage(message: "Failed to copy comics".tl);
         Log.error("Import Comic", e.toString(), s);
-        return result;
+        return (
+          comics: <String?, List<LocalComic>>{},
+          stagedByDir: <String, StagedImportComic>{},
+          failed: true,
+        );
       }
     }
-    return result;
+    return (comics: result, stagedByDir: stagedByDir, failed: false);
   }
 
   Future<bool> registerComics(
@@ -923,6 +972,8 @@ class ImportComic {
     LoadingDialogController? controller,
     bool Function()? isCancelled,
     bool preserveCreateTime = false,
+    Map<String, StagedImportComic>? stagedByDir,
+    void Function(String canonicalBaseDir)? onComicRegistered,
   }) async {
     final _ImportDialogSession? defaultSession = controller == null
         ? _ImportDialogSession()
@@ -930,15 +981,20 @@ class ImportComic {
     controller ??= defaultSession!.controller;
     final effectiveIsCancelled =
         isCancelled ?? (() => defaultSession?.cancelled ?? false);
+    final ownedStaged = <String, StagedImportComic>{...?stagedByDir};
+    final committedCanonicalDirs = <String>{};
     try {
       if (effectiveIsCancelled()) return false;
       controller.setProgress(null);
       if (copy) {
-        importedComics = await _copyComicsToLocalDir(
+        final copyResult = await _copyComicsToLocalDir(
           importedComics,
           controller: controller,
           isCancelled: effectiveIsCancelled,
         );
+        ownedStaged.addAll(copyResult.stagedByDir);
+        if (copyResult.failed) return false;
+        importedComics = copyResult.comics;
       }
       if (effectiveIsCancelled()) return false;
       int importedCount = 0;
@@ -952,9 +1008,21 @@ class ImportComic {
             }
             return false;
           }
+          final lookupKey = path_utils.canonicalize(comic.baseDir);
+          final staged = ownedStaged[lookupKey];
+          CommittedImportDir? committed;
+          var directoryName = comic.directory;
+          if (staged != null && staged.requiresRename) {
+            committed = await TempCleanup.commitStagedComic(
+              staged,
+              replaceExisting: copy,
+            );
+            directoryName = staged.targetDirName;
+          }
           var id = LocalManager().findValidId(ComicType.local);
           final localRoot = path_utils.canonicalize(LocalManager().path);
-          final comicPath = path_utils.canonicalize(comic.baseDir);
+          final candidatePath = committed?.finalPath ?? comic.baseDir;
+          final comicPath = path_utils.canonicalize(candidatePath);
           final managed =
               comicPath != localRoot &&
               path_utils.isWithin(localRoot, comicPath);
@@ -962,7 +1030,9 @@ class ImportComic {
               ? comic.createdAt
               : DateTime.now();
           final toStore =
-              managed == comic.managedByApp && createdAt == comic.createdAt
+              managed == comic.managedByApp &&
+                  createdAt == comic.createdAt &&
+                  directoryName == comic.directory
               ? comic
               : LocalComic(
                   id: comic.id,
@@ -970,7 +1040,7 @@ class ImportComic {
                   subtitle: comic.subtitle,
                   descriptionText: comic.descriptionText,
                   tags: comic.tags,
-                  directory: comic.directory,
+                  directory: directoryName,
                   chapters: comic.chapters,
                   cover: comic.cover,
                   comicType: comic.comicType,
@@ -978,9 +1048,30 @@ class ImportComic {
                   createdAt: createdAt,
                   managedByApp: managed,
                 );
-          LocalManager().add(toStore, id);
+          try {
+            LocalManager().add(toStore, id);
+          } catch (_) {
+            if (committed != null) {
+              await committed.rollback();
+            }
+            rethrow;
+          }
+          if (committed != null) {
+            await committed.finalize();
+          }
+          final canonicalFinal = path_utils.canonicalize(toStore.baseDir);
+          committedCanonicalDirs.add(canonicalFinal);
+          if (staged != null) {
+            committedCanonicalDirs.add(
+              path_utils.canonicalize(staged.stagedDirPath),
+            );
+          }
+          onComicRegistered?.call(canonicalFinal);
           importedCount++;
           if (folder != null) {
+            if (!LocalFavoritesManager().existsFolder(folder)) {
+              LocalFavoritesManager().createFolder(folder);
+            }
             LocalFavoritesManager().addComic(
               folder,
               FavoriteItem(
@@ -1005,6 +1096,10 @@ class ImportComic {
       Log.error("Import Comic", e.toString(), s);
       return false;
     } finally {
+      await TempCleanup.cleanupUncommittedStaged(
+        ownedStaged.values,
+        committedCanonicalDirs: committedCanonicalDirs,
+      );
       controller.close();
     }
     return true;

@@ -1,5 +1,7 @@
 part of 'settings_page.dart';
 
+enum _CleanupDialogAction { rescan, clean }
+
 class AppSettings extends StatefulWidget {
   const AppSettings({super.key});
 
@@ -93,6 +95,299 @@ class _AppSettingsState extends State<AppSettings> {
       }
     } catch (error) {
       if (mounted) context.showMessage(message: formatUserError(error));
+    }
+  }
+
+  Future<void> _cleanImportTempFiles() async {
+    final scanningDialog = showLoadingDialog(
+      context,
+      barrierDismissible: false,
+      allowCancel: false,
+      message: 'Scanning temp files'.tl,
+    );
+    TempCleanupReport report;
+    try {
+      report = await TempCleanup.scan();
+    } catch (error) {
+      scanningDialog.close();
+      if (mounted) context.showMessage(message: formatUserError(error));
+      return;
+    }
+    scanningDialog.close();
+    if (!mounted) return;
+
+    if (report.isEmpty) {
+      final msg = report.skippedLabels.isNotEmpty
+          ? 'No cleanable leftovers found (@count skipped)'.tlParams({
+              'count': report.skippedLabels.length,
+            })
+          : 'No import leftovers or temp files found'.tl;
+      context.showMessage(message: msg);
+      return;
+    }
+
+    final selected = <String>{
+      for (final item in report.items)
+        if (item.safeByDefault) item.path,
+    };
+
+    String categoryTitle(TempCleanupCategory category) => switch (category) {
+      TempCleanupCategory.importStaging => 'Import staging folders'.tl,
+      TempCleanupCategory.tempCache => 'Temporary cache files'.tl,
+      TempCleanupCategory.orphanImageFavorites =>
+        'Orphan image favorite caches'.tl,
+      TempCleanupCategory.restoreBackups =>
+        'Restore rollback backups (use caution)'.tl,
+      TempCleanupCategory.unregisteredLocalDirs =>
+        'Unregistered local directories'.tl,
+    };
+
+    String? categoryHint(TempCleanupCategory category) => switch (category) {
+      TempCleanupCategory.restoreBackups =>
+        'Kept after a failed restore for rollback. Do not delete unless your library is healthy.'
+            .tl,
+      TempCleanupCategory.unregisteredLocalDirs =>
+        'Not listed in the local library. Not selected by default; choose Delete or Rescan.'
+            .tl,
+      _ => null,
+    };
+
+    final action = await showDialog<_CleanupDialogAction>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) {
+          final selectedItems = report.items
+              .where((item) => selected.contains(item.path))
+              .toList();
+          final selectedBytes = selectedItems.fold<int>(
+            0,
+            (sum, item) => sum + item.sizeBytes,
+          );
+          final hasUnregistered = report
+              .byCategory(TempCleanupCategory.unregisteredLocalDirs)
+              .isNotEmpty;
+
+          Widget buildCategory(TempCleanupCategory category) {
+            final entries = report.byCategory(category);
+            if (entries.isEmpty) return const SizedBox.shrink();
+            final totalBytes = entries.fold<int>(
+              0,
+              (sum, item) => sum + item.sizeBytes,
+            );
+            final hint = categoryHint(category);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 8),
+                Text(
+                  '${categoryTitle(category)} (${entries.length} · ${bytesToReadableString(totalBytes)})',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                if (hint != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 4),
+                    child: Text(
+                      hint,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                for (final item in entries)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: selected.contains(item.path),
+                    title: Text(
+                      item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${bytesToReadableString(item.sizeBytes)} · ${item.fileCount} ${'files'.tl}',
+                    ),
+                    onChanged: (checked) => refresh(() {
+                      if (checked == true) {
+                        selected.add(item.path);
+                      } else {
+                        selected.remove(item.path);
+                      }
+                    }),
+                  ),
+              ],
+            );
+          }
+
+          return AlertDialog(
+            title: Text('Clean import leftovers and temp files'.tl),
+            content: SizedBox(
+              width: 480,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final category in TempCleanupCategory.values)
+                      buildCategory(category),
+                    if (report.localRootSkippedSaf)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Local storage uses SAF; unregistered directories are skipped.'
+                              .tl,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (report.skippedLabels.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Skipped active or protected items: @items'.tlParams({
+                            'items': report.skippedLabels.join(', '),
+                          }),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              if (hasUnregistered)
+                TextButton(
+                  onPressed: () =>
+                      Navigator.pop(dialogContext, _CleanupDialogAction.rescan),
+                  child: Text('Rescan library'.tl),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: Text('Cancel'.tl),
+              ),
+              FilledButton(
+                onPressed: selectedItems.isEmpty
+                    ? null
+                    : () => Navigator.pop(
+                        dialogContext,
+                        _CleanupDialogAction.clean,
+                      ),
+                child: Text(
+                  '${'Clean'.tl} (${selectedItems.length} · ${bytesToReadableString(selectedBytes)})',
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    if (action == _CleanupDialogAction.rescan) {
+      await _refreshLocalLibrary(context);
+      return;
+    }
+
+    final toDelete = report.items
+        .where((item) => selected.contains(item.path))
+        .toList();
+    if (toDelete.isEmpty) return;
+
+    final hasSensitive = toDelete.any(
+      (item) =>
+          item.category == TempCleanupCategory.restoreBackups ||
+          item.category == TempCleanupCategory.unregisteredLocalDirs,
+    );
+    if (hasSensitive) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Confirm deleting selected items?'.tl),
+          content: Text(
+            'Your selection includes restore backups or unregistered local directories. Deleted files cannot be recovered.'
+                .tl,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text('Cancel'.tl),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('Delete'.tl),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    final cleaningDialog = showLoadingDialog(
+      context,
+      barrierDismissible: false,
+      allowCancel: false,
+      message: 'Cleaning'.tl,
+    );
+    try {
+      final result = await ImportComic.withLibraryLock(
+        () => TempCleanup.clean(toDelete),
+      );
+      cleaningDialog.close();
+      if (!mounted) return;
+      final parts = <String>[
+        'Cleaned @count items (@size)'.tlParams({
+          'count': result.deletedCount,
+          'size': bytesToReadableString(result.freedBytes),
+        }),
+        if (result.skippedActiveCount > 0)
+          '@count skipped'.tlParams({'count': result.skippedActiveCount}),
+        if (result.failedCount > 0)
+          '@count failed'.tlParams({'count': result.failedCount}),
+      ];
+      context.showMessage(message: parts.join(' · '));
+    } catch (error) {
+      cleaningDialog.close();
+      if (mounted) context.showMessage(message: formatUserError(error));
+    }
+  }
+
+  Future<void> _refreshLocalLibrary(BuildContext context) async {
+    var cancelled = false;
+    final loading = showLoadingDialog(
+      context,
+      allowBackground: true,
+      withProgress: true,
+      message: 'Refresh local library'.tl,
+      onCancel: () => cancelled = true,
+    );
+    try {
+      final result = await ImportComic.withLibraryLock(
+        () => LocalManager().refresh(
+          isCanceled: () => cancelled,
+          onProgress: (processed, total) {
+            if (total > 0) {
+              loading.setProgress(processed / total);
+              loading.setMessage(
+                '${"Refresh local library".tl} ($processed/$total)',
+              );
+            }
+          },
+        ),
+      );
+      if (cancelled) return;
+      LocalComicsPage.clearSizeCache();
+      final message = "Found @found comics, @missing missing".tlParams({
+        'found': result.discovered,
+        'missing': result.missing,
+      });
+      loading.setMessage(message);
+      if (context.mounted) context.showMessage(message: message);
+    } catch (error) {
+      loading.fail(error);
+      if (context.mounted) {
+        context.showMessage(message: formatUserError(error));
+      }
+    } finally {
+      loading.close();
     }
   }
 
@@ -441,47 +736,13 @@ class _AppSettingsState extends State<AppSettings> {
           callback: _cleanAbandonedDownload,
         ).toSliver(),
         _CallbackSetting(
+          title: 'Clean import leftovers and temp files'.tl,
+          actionTitle: 'Select'.tl,
+          callback: _cleanImportTempFiles,
+        ).toSliver(),
+        _CallbackSetting(
           title: "Refresh local library".tl,
-          callback: () async {
-            var cancelled = false;
-            final loading = showLoadingDialog(
-              context,
-              allowBackground: true,
-              withProgress: true,
-              message: 'Refresh local library'.tl,
-              onCancel: () => cancelled = true,
-            );
-            try {
-              final result = await ImportComic.withLibraryLock(
-                () => LocalManager().refresh(
-                  isCanceled: () => cancelled,
-                  onProgress: (processed, total) {
-                    if (total > 0) {
-                      loading.setProgress(processed / total);
-                      loading.setMessage(
-                        '${"Refresh local library".tl} ($processed/$total)',
-                      );
-                    }
-                  },
-                ),
-              );
-              if (cancelled) return;
-              LocalComicsPage.clearSizeCache();
-              final message = "Found @found comics, @missing missing".tlParams({
-                'found': result.discovered,
-                'missing': result.missing,
-              });
-              loading.setMessage(message);
-              if (context.mounted) context.showMessage(message: message);
-            } catch (error) {
-              loading.fail(error);
-              if (context.mounted) {
-                context.showMessage(message: formatUserError(error));
-              }
-            } finally {
-              loading.close();
-            }
-          },
+          callback: () => _refreshLocalLibrary(context),
           actionTitle: "Refresh".tl,
         ).toSliver(),
         ValueListenableBuilder<int>(
@@ -576,10 +837,12 @@ class _AppSettingsState extends State<AppSettings> {
             );
             File? file;
             try {
-              file = await ImportComic.withLibraryLock(
-                () => exportAppData(false, includeDownloads),
-              );
-              await saveFile(filename: "data.venera", file: file);
+              await TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
+                file = await ImportComic.withLibraryLock(
+                  () => exportAppData(false, includeDownloads),
+                );
+                await saveFile(filename: "data.venera", file: file!);
+              });
             } catch (error) {
               controller.fail(error);
               if (context.mounted) {
@@ -613,15 +876,17 @@ class _AppSettingsState extends State<AppSettings> {
             var importResult = const ImportAppDataResult();
             var importedVenera = false;
             try {
-              await file.saveTo(cacheFile.path);
-              if (file.name.endsWith('picadata')) {
-                await importPicaData(cacheFile);
-              } else {
-                importedVenera = true;
-                importResult = await ImportComic.withLibraryLock(
-                  () => importAppDataWithReport(cacheFile),
-                );
-              }
+              await TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
+                await file.saveTo(cacheFile.path);
+                if (file.name.endsWith('picadata')) {
+                  await importPicaData(cacheFile);
+                } else {
+                  importedVenera = true;
+                  importResult = await ImportComic.withLibraryLock(
+                    () => importAppDataWithReport(cacheFile),
+                  );
+                }
+              });
             } catch (error, stack) {
               controller.fail(error);
               Log.error('Import data', error, stack);

@@ -15,6 +15,7 @@ import 'package:venera/foundation/local.dart';
 import 'package:venera/utils/error_message.dart';
 import 'package:venera/utils/file_type.dart' show pdfMagicBytes;
 import 'package:venera/utils/io.dart';
+import 'package:venera/utils/temp_cleanup.dart';
 
 typedef PdfImportProgressCallback = void Function(
   int currentPage,
@@ -706,6 +707,46 @@ abstract final class PdfImport {
     PdfImportProgressCallback? onProgress,
     bool Function()? isCancelled,
     PdfPasswordProvider? passwordProvider,
+  }) => TempCleanup.runWithActiveTask(TempTaskKind.importComic, () async {
+    final staged = await importStaged(
+      file,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+      passwordProvider: passwordProvider,
+    );
+    CommittedImportDir? committed;
+    try {
+      committed = await TempCleanup.commitStagedComic(staged);
+      if (isCancelled?.call() == true) {
+        await committed.rollback();
+        throw const PdfImportCancelledException();
+      }
+      await committed.finalize();
+      return staged.comic;
+    } catch (_) {
+      if (committed != null) {
+        await committed.rollback();
+      } else if (!staged.requiresRename) {
+        await Directory(staged.comic.baseDir)
+            .deleteIgnoreError(recursive: true);
+      }
+      await TempCleanup.deleteStagedPath(staged.stagedDirPath);
+      rethrow;
+    }
+  });
+
+  /// Renders [file] into a staging directory inside `LocalManager().path`
+  /// (for non-SAF storage) so callers can commit atomically right before
+  /// registering in the database or clean up cleanly on cancellation.
+  ///
+  /// For SAF destinations, pages are still rendered into `pdf_out_*` first and
+  /// copied into the final SAF directory because Android SAF providers do not
+  /// reliably support directory renames.
+  static Future<StagedImportComic> importStaged(
+    File file, {
+    PdfImportProgressCallback? onProgress,
+    bool Function()? isCancelled,
+    PdfPasswordProvider? passwordProvider,
   }) async {
     _checkCancelled(isCancelled);
     final title = file.basenameWithoutExt.trim().isEmpty
@@ -802,8 +843,9 @@ abstract final class PdfImport {
       final pageCount = document.pages.length;
       validatePdfLimits(fileLength: fileLength, pageCount: pageCount);
 
+      final targetDirName = sanitizeFileName(title);
       dest = Directory(
-        FilePath.join(LocalManager().path, sanitizeFileName(title)),
+        FilePath.join(LocalManager().path, targetDirName),
       );
       if (await dest.exists()) {
         throw Exception(
@@ -813,6 +855,7 @@ abstract final class PdfImport {
         );
       }
       final Directory writeDir;
+      Directory? localStagingDest;
       if (isSafDest) {
         outputStagingDir = Directory(
           FilePath.join(
@@ -823,9 +866,13 @@ abstract final class PdfImport {
         await outputStagingDir.create(recursive: true);
         writeDir = outputStagingDir;
       } else {
+        localStagingDest = Directory(
+          TempCleanup.allocateStagingDirPath(LocalManager().path),
+        );
         destinationCreated = true;
-        await dest.create(recursive: true);
-        writeDir = dest;
+        dest = localStagingDest;
+        await localStagingDest.create(recursive: true);
+        writeDir = localStagingDest;
       }
 
       for (var i = 0; i < pageCount; i++) {
@@ -847,12 +894,16 @@ abstract final class PdfImport {
 
       if (isSafDest) {
         _checkCancelled(isCancelled);
+        final finalSafDest = Directory(
+          FilePath.join(LocalManager().path, targetDirName),
+        );
+        dest = finalSafDest;
         destinationCreated = true;
-        await dest.create(recursive: true);
+        await finalSafDest.create(recursive: true);
         try {
           await copyDirectoryToSafNative(
             writeDir.path,
-            dest.path,
+            finalSafDest.path,
             isCancelled: isCancelled,
           );
         } on CopyCancelledException {
@@ -860,18 +911,24 @@ abstract final class PdfImport {
         }
       }
 
-      return LocalComic(
+      final comic = LocalComic(
         id: LocalManager().findValidId(ComicType.local),
         title: title,
         subtitle: '',
         tags: const [],
         comicType: ComicType.local,
-        directory: dest.name,
+        directory: targetDirName,
         chapters: null,
         downloadedChapters: const [],
         cover: 'cover.jpg',
         createdAt: DateTime.now(),
         managedByApp: true,
+      );
+      return StagedImportComic(
+        comic: comic,
+        stagedDirPath: localStagingDest?.path ?? dest.path,
+        targetDirName: targetDirName,
+        requiresRename: !isSafDest,
       );
     } catch (_) {
       if (destinationCreated && dest != null) {

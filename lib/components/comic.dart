@@ -23,6 +23,8 @@ String _resolvedSourceKeyForComic(Comic comic) => resolveSourceKeyForComicType(
   fallbackSourceKey: comic.sourceKey,
 );
 
+ImageProvider? comicCoverImageProvider(Comic comic) => _findImageProvider(comic);
+
 ImageProvider? _findImageProvider(Comic comic) {
   ImageProvider image;
   final resolvedSourceKey = _resolvedSourceKeyForComic(comic);
@@ -58,6 +60,8 @@ class ComicTile extends StatelessWidget {
     this.enableLongPressed = true,
     this.badge,
     this.descriptionOverride,
+    this.descriptionBody,
+    this.metaTrailing,
     this.menuOptions,
     this.onTap,
     this.onLongPressed,
@@ -71,6 +75,15 @@ class ComicTile extends StatelessWidget {
   final String? badge;
 
   final String? descriptionOverride;
+
+  /// Optional description body rendered below the compact meta row when
+  /// [metaTrailing] is provided.
+  final String? descriptionBody;
+
+  /// Optional trailing widget placed on the same meta row as
+  /// [descriptionOverride]. When non-null, detailed mode switches to the
+  /// compact layout without flexible `Expanded`/`Spacer` whitespace.
+  final Widget? metaTrailing;
 
   String get _effectiveDescription => descriptionOverride ?? comic.description;
 
@@ -313,6 +326,8 @@ class ComicTile extends StatelessWidget {
                         : "[${comic.maxPage}P]${comic.title.replaceAll("\n", "")}",
                     subtitle: comic.subtitle ?? '',
                     description: _effectiveDescription,
+                    descriptionBody: descriptionBody,
+                    metaTrailing: metaTrailing,
                     badge: badge ?? comic.language,
                     tags: comic.tags,
                     maxLines: 2,
@@ -385,16 +400,18 @@ class ComicTile extends StatelessWidget {
                             ? 10.0
                             : 12.0;
 
-                        if (text == null) {
+                        if (text == null && metaTrailing == null) {
                           return const SizedBox();
                         }
 
                         var children = <Widget>[];
-                        var lines = text
-                            .split('\n')
-                            .map((e) => e.trim())
-                            .where((e) => e.isNotEmpty)
-                            .toList();
+                        var lines = text == null
+                            ? <String>[]
+                            : text
+                                  .split('\n')
+                                  .map((e) => e.trim())
+                                  .where((e) => e.isNotEmpty)
+                                  .toList();
                         if (lines.length > 3) {
                           lines = lines.sublist(0, 3);
                         }
@@ -431,7 +448,33 @@ class ComicTile extends StatelessWidget {
                         return Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.end,
-                          children: children,
+                          children: [
+                            ...children,
+                            if (metaTrailing != null)
+                              Container(
+                                margin: const EdgeInsets.fromLTRB(2, 0, 2, 2),
+                                padding: constraints.maxWidth < 80
+                                    ? const EdgeInsets.fromLTRB(3, 1, 3, 1)
+                                    : constraints.maxWidth < 150
+                                    ? const EdgeInsets.fromLTRB(4, 2, 4, 2)
+                                    : const EdgeInsets.fromLTRB(5, 2, 5, 2),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  color: Colors.black.toOpacity(0.5),
+                                ),
+                                constraints: BoxConstraints(
+                                  maxWidth: constraints.maxWidth,
+                                ),
+                                child: DefaultTextStyle.merge(
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w500,
+                                    fontSize: fortSize,
+                                    color: Colors.white,
+                                  ),
+                                  child: metaTrailing!,
+                                ),
+                              ),
+                          ],
                         );
                       })(),
                     ),
@@ -576,6 +619,8 @@ class _ComicDescription extends StatelessWidget {
     required this.subtitle,
     required this.description,
     required this.enableTranslate,
+    this.descriptionBody,
+    this.metaTrailing,
     this.badge,
     this.maxLines = 2,
     this.tags,
@@ -585,11 +630,166 @@ class _ComicDescription extends StatelessWidget {
   final String title;
   final String subtitle;
   final String description;
+  final String? descriptionBody;
+  final Widget? metaTrailing;
   final String? badge;
   final List<String>? tags;
   final int maxLines;
   final bool enableTranslate;
   final double? rating;
+
+  Widget _buildTagChip(
+    BuildContext context,
+    String s,
+    double maxWidth,
+    bool enableTranslate,
+  ) {
+    return Container(
+      height: 21,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      constraints: BoxConstraints(maxWidth: maxWidth * 0.45),
+      decoration: BoxDecoration(
+        color: s == "Unavailable"
+            ? context.colorScheme.errorContainer
+            : context.colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Center(
+        widthFactor: 1,
+        child: Text(
+          (enableTranslate ? TagsTranslation.translateTag(s) : s.split(':').last)
+              .displayText,
+          style: const TextStyle(fontSize: 12),
+          softWrap: true,
+          overflow: TextOverflow.ellipsis,
+          maxLines: 1,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactLayout(
+    BuildContext context, {
+    required String displayTitle,
+    required String displaySubtitle,
+    required String displayDescription,
+    required List<String>? displayTags,
+    required bool enableTranslate,
+  }) {
+    final body = descriptionBody?.trim().displayText ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          displayTitle,
+          style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14.0),
+          maxLines: maxLines,
+          overflow: TextOverflow.ellipsis,
+          softWrap: true,
+        ),
+        if (subtitle != "")
+          Text(
+            displaySubtitle,
+            style: TextStyle(
+              fontSize: 10.0,
+              color: context.colorScheme.onSurface.toOpacity(0.7),
+            ),
+            maxLines: 1,
+            softWrap: true,
+            overflow: TextOverflow.ellipsis,
+          ),
+        if (displayTags != null && displayTags.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          LayoutBuilder(
+            builder: (context, constraints) => Container(
+              clipBehavior: Clip.antiAlias,
+              constraints: const BoxConstraints(maxHeight: 21 * 2 + 3),
+              width: double.infinity,
+              decoration: const BoxDecoration(),
+              child: Wrap(
+                runAlignment: WrapAlignment.start,
+                clipBehavior: Clip.antiAlias,
+                crossAxisAlignment: WrapCrossAlignment.start,
+                spacing: 4,
+                runSpacing: 3,
+                children: [
+                  for (var s in displayTags)
+                    _buildTagChip(
+                      context,
+                      s,
+                      constraints.maxWidth,
+                      enableTranslate,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 4),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final metaStyle = TextStyle(
+              fontSize: 11.0,
+              color: context.colorScheme.onSurface.toOpacity(0.8),
+            );
+            const gap = 6.0;
+            double? leftMaxWidth;
+            if (displayDescription.isNotEmpty && constraints.hasBoundedWidth) {
+              final painter = TextPainter(
+                text: TextSpan(text: displayDescription, style: metaStyle),
+                maxLines: 1,
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              )..layout();
+              final cap = constraints.maxWidth * 0.55;
+              leftMaxWidth = painter.width > cap ? cap : painter.width;
+              painter.dispose();
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (displayDescription.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: leftMaxWidth ?? double.infinity,
+                    ),
+                    child: Text(
+                      displayDescription,
+                      style: metaStyle,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                if (displayDescription.isNotEmpty) const SizedBox(width: gap),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: DefaultTextStyle.merge(
+                      style: metaStyle,
+                      child: metaTrailing!,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        if (body.isNotEmpty)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                body,
+                style: const TextStyle(fontSize: 12.0),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -602,6 +802,16 @@ class _ComicDescription extends StatelessWidget {
         .toList();
     var enableTranslate =
         App.locale.languageCode == 'zh' && this.enableTranslate;
+    if (metaTrailing != null) {
+      return _buildCompactLayout(
+        context,
+        displayTitle: displayTitle,
+        displaySubtitle: displaySubtitle,
+        displayDescription: displayDescription,
+        displayTags: displayTags,
+        enableTranslate: enableTranslate,
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -645,31 +855,11 @@ class _ComicDescription extends StatelessWidget {
                     runSpacing: 3,
                     children: [
                       for (var s in displayTags)
-                        Container(
-                          height: 21,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          constraints: BoxConstraints(
-                            maxWidth: constraints.maxWidth * 0.45,
-                          ),
-                          decoration: BoxDecoration(
-                            color: s == "Unavailable"
-                                ? context.colorScheme.errorContainer
-                                : context.colorScheme.secondaryContainer,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Center(
-                            widthFactor: 1,
-                            child: Text(
-                              (enableTranslate
-                                      ? TagsTranslation.translateTag(s)
-                                      : s.split(':').last)
-                                  .displayText,
-                              style: const TextStyle(fontSize: 12),
-                              softWrap: true,
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: 1,
-                            ),
-                          ),
+                        _buildTagChip(
+                          context,
+                          s,
+                          constraints.maxWidth,
+                          enableTranslate,
                         ),
                     ],
                   ),
@@ -804,6 +994,8 @@ class SliverGridComics extends StatefulWidget {
     this.onLastItemBuild,
     this.badgeBuilder,
     this.descriptionBuilder,
+    this.descriptionBodyBuilder,
+    this.metaTrailingBuilder,
     this.menuBuilder,
     this.onTap,
     this.onLongPressed,
@@ -823,6 +1015,14 @@ class SliverGridComics extends StatefulWidget {
   final String? Function(Comic)? badgeBuilder;
 
   final String? Function(Comic)? descriptionBuilder;
+
+  /// Optional description body shown below the compact meta row when
+  /// [metaTrailingBuilder] is provided.
+  final String? Function(Comic)? descriptionBodyBuilder;
+
+  /// Optional trailing widget rendered on the same meta row as
+  /// [descriptionBuilder].
+  final Widget Function(Comic)? metaTrailingBuilder;
 
   final List<MenuEntry> Function(Comic)? menuBuilder;
 
@@ -904,6 +1104,8 @@ class _SliverGridComicsState extends State<SliverGridComics> {
       onLastItemBuild: widget.onLastItemBuild,
       badgeBuilder: widget.badgeBuilder,
       descriptionBuilder: widget.descriptionBuilder,
+      descriptionBodyBuilder: widget.descriptionBodyBuilder,
+      metaTrailingBuilder: widget.metaTrailingBuilder,
       menuBuilder: widget.menuBuilder,
       onTap: widget.onTap,
       onLongPressed: widget.onLongPressed,
@@ -918,6 +1120,8 @@ class _SliverGridComics extends StatelessWidget {
     this.onLastItemBuild,
     this.badgeBuilder,
     this.descriptionBuilder,
+    this.descriptionBodyBuilder,
+    this.metaTrailingBuilder,
     this.menuBuilder,
     this.onTap,
     this.onLongPressed,
@@ -939,6 +1143,10 @@ class _SliverGridComics extends StatelessWidget {
 
   final String? Function(Comic)? descriptionBuilder;
 
+  final String? Function(Comic)? descriptionBodyBuilder;
+
+  final Widget Function(Comic)? metaTrailingBuilder;
+
   final List<MenuEntry> Function(Comic)? menuBuilder;
 
   final void Function(Comic, int heroID)? onTap;
@@ -954,6 +1162,8 @@ class _SliverGridComics extends StatelessWidget {
         }
         var badge = badgeBuilder?.call(comics[index]);
         var description = descriptionBuilder?.call(comics[index]);
+        var descriptionBody = descriptionBodyBuilder?.call(comics[index]);
+        var metaTrailing = metaTrailingBuilder?.call(comics[index]);
         var isSelected = selection == null
             ? false
             : selection![comics[index]] ?? false;
@@ -961,6 +1171,8 @@ class _SliverGridComics extends StatelessWidget {
           comic: comics[index],
           badge: badge,
           descriptionOverride: description,
+          descriptionBody: descriptionBody,
+          metaTrailing: metaTrailing,
           menuOptions: menuBuilder?.call(comics[index]),
           onTap: onTap != null
               ? () => onTap!(comics[index], heroIDs[index])

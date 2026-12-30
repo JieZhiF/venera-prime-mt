@@ -20,6 +20,7 @@ import 'package:venera/utils/error_message.dart';
 import 'package:venera/utils/import_comic.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/pdf.dart';
+import 'package:venera/utils/temp_cleanup.dart';
 import 'package:venera/utils/translations.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -835,6 +836,29 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             onClick: () => _reorder(folders: true),
           ),
           MenuEntry(
+            key: const ValueKey('local-category-layout-menu'),
+            icon: Icons.grid_view,
+            text: 'Category layout'.tl,
+            subEntries: [
+              for (final i in [0, -1, 1, 2, 3, 4])
+                MenuEntry(
+                  key: ValueKey('local-category-layout-$i'),
+                  text: i == 0
+                      ? 'Auto wrap'.tl
+                      : i == -1
+                      ? 'Horizontal scrolling'.tl
+                      : '@c columns'.tlParams({'c': '$i'}),
+                  checked: columns == i,
+                  onClick: () {
+                    setState(
+                      () => appdata.implicitData['localCategoryColumns'] = i,
+                    );
+                    appdata.writeImplicitData();
+                  },
+                ),
+            ],
+          ),
+          MenuEntry(
             key: const ValueKey('local-fav-filter-menu'),
             icon: Icons.favorite_outline,
             text: 'Favorite status'.tl,
@@ -876,28 +900,6 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             ),
           ],
         ],
-      ),
-      PopupMenuButton<int>(
-        icon: const Icon(Icons.grid_view),
-        tooltip: 'Category layout'.tl,
-        initialValue: columns,
-        itemBuilder: (context) => [
-          for (final i in [0, 1, 2, 3, 4, -1])
-            PopupMenuItem(
-              value: i,
-              child: Text(
-                i == 0
-                    ? 'Auto wrap'.tl
-                    : i == -1
-                    ? 'Horizontal scrolling'.tl
-                    : '@c columns'.tlParams({'c': '$i'}),
-              ),
-            ),
-        ],
-        onSelected: (value) {
-          setState(() => appdata.implicitData['localCategoryColumns'] = value);
-          appdata.writeImplicitData();
-        },
       ),
       Tooltip(
         message: "Search".tl,
@@ -1063,12 +1065,15 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
               final time =
                   _historyTimes[(comic.id, comic.comicType.value)] ??
                   comic.createdAt;
-              final timeText = History.formatTime(time);
-              return comic.descriptionText.isEmpty
-                  ? timeText
-                  : '$timeText\n${comic.descriptionText}';
+              return History.formatTime(time);
             },
-            itemWrapper: (c, child) {
+            descriptionBodyBuilder: (c) {
+              final comic = c as LocalComic;
+              return comic.descriptionText.isEmpty
+                  ? null
+                  : comic.descriptionText;
+            },
+            metaTrailingBuilder: (c) {
               final comic = c as LocalComic;
               final source =
                   comic.comicType.comicSource?.name ??
@@ -1078,26 +1083,68 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                               isUnknownSourceKey(comic.sourceKey)
                           ? ''
                           : comic.sourceKey));
-              return Column(
-                children: [
-                  Expanded(child: child),
-                  FutureBuilder<int>(
-                    future: _sizeFutureFor(comic),
-                    builder: (context, snapshot) {
-                      final sizeText = snapshot.hasData
-                          ? bytesToReadableString(snapshot.data!)
-                          : snapshot.hasError
-                          ? "Unavailable".tl
-                          : "…";
-                      return Text(
-                        source.isEmpty ? sizeText : '$source · $sizeText',
+              return FutureBuilder<int>(
+                future: _sizeFutureFor(comic),
+                builder: (context, snapshot) {
+                  final sizeText = snapshot.hasData
+                      ? bytesToReadableString(snapshot.data!)
+                      : snapshot.hasError
+                      ? "Unavailable".tl
+                      : "…";
+                  final fullText =
+                      source.isEmpty ? sizeText : '$source · $sizeText';
+                  final style = DefaultTextStyle.of(context).style;
+                  return LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (source.isEmpty) {
+                        return Text(
+                          sizeText,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: style,
+                        );
+                      }
+                      final painter = TextPainter(
+                        text: TextSpan(text: fullText, style: style),
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall,
+                        textDirection: Directionality.of(context),
+                        textScaler: MediaQuery.textScalerOf(context),
+                      )..layout();
+                      final fits =
+                          !constraints.hasBoundedWidth ||
+                          painter.width <= constraints.maxWidth;
+                      painter.dispose();
+                      if (fits) {
+                        return Text(
+                          fullText,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: style,
+                        );
+                      }
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              source,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style,
+                            ),
+                          ),
+                          Text(
+                            ' · $sizeText',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: style,
+                          ),
+                        ],
                       );
                     },
-                  ),
-                ],
+                  );
+                },
               );
             },
             comics: comics,
@@ -1309,31 +1356,33 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       onCancel: () => cancelled = true,
     );
     try {
-      staging = await Directory(App.cachePath).createTemp('comics-export-');
-      final output = await Directory('${staging.path}/items').create();
-      var fileName = '';
-      for (final comic in comics) {
+      await TempCleanup.runWithActiveTask(TempTaskKind.exportComic, () async {
+        staging = await Directory(App.cachePath).createTemp('comics-export-');
+        final output = await Directory('${staging!.path}/items').create();
+        var fileName = '';
+        for (final comic in comics) {
+          if (cancelled) return;
+          fileName = FilePath.join(
+            output.path,
+            sanitizeFileName(comic.title, maxLength: 100) + ext,
+          );
+          await export(comic, fileName);
+          current++;
+          controller.setMessage("${"Exporting".tl} $current/${comics.length}");
+          controller.setProgress(current / comics.length);
+        }
         if (cancelled) return;
-        fileName = FilePath.join(
-          output.path,
-          sanitizeFileName(comic.title, maxLength: 100) + ext,
-        );
-        await export(comic, fileName);
-        current++;
-        controller.setMessage("${"Exporting".tl} $current/${comics.length}");
-        controller.setProgress(current / comics.length);
-      }
-      if (cancelled) return;
-      if (comics.length == 1) {
-        await saveFile(file: File(fileName), filename: File(fileName).name);
-      } else {
-        controller.setProgress(null);
-        controller.setMessage('Compressing'.tl);
-        final archive = File('${staging.path}/comics_export.zip');
-        await ZipFile.compressFolderAsync(output.path, archive.path);
-        if (cancelled) return;
-        await saveFile(file: archive, filename: 'comics_export.zip');
-      }
+        if (comics.length == 1) {
+          await saveFile(file: File(fileName), filename: File(fileName).name);
+        } else {
+          controller.setProgress(null);
+          controller.setMessage('Compressing'.tl);
+          final archive = File('${staging!.path}/comics_export.zip');
+          await ZipFile.compressFolderAsync(output.path, archive.path);
+          if (cancelled) return;
+          await saveFile(file: archive, filename: 'comics_export.zip');
+        }
+      });
     } catch (error, stack) {
       controller.fail(error);
       Log.error('Export Comics', error, stack);

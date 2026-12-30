@@ -141,6 +141,8 @@ class DataSync with ChangeNotifier {
 
   bool get isDownloading => _isDownloading;
 
+  bool get isRestoringBackup => _isRestoringBackup;
+
   bool _isUploading = false;
 
   bool get isUploading => _isUploading;

@@ -971,14 +971,17 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
   }
 
   Color lightenColor(Color color, double lightenValue) {
-    int red =
-        (_floatToInt8(color.r) + ((255 - color.r) * lightenValue)).round();
-    int green = (_floatToInt8(color.g) * 255 + ((255 - color.g) * lightenValue))
-        .round();
-    int blue = (_floatToInt8(color.b) * 255 + ((255 - color.b) * lightenValue))
-        .round();
+    int mix(double channel) {
+      final base = _floatToInt8(channel);
+      return (base + ((255 - base) * lightenValue)).round().clamp(0, 255);
+    }
 
-    return Color.fromARGB(_floatToInt8(color.a), red, green, blue);
+    return Color.fromARGB(
+      _floatToInt8(color.a),
+      mix(color.r),
+      mix(color.g),
+      mix(color.b),
+    );
   }
 
   @override
@@ -992,32 +995,108 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
     super.dispose();
   }
 
+  Widget _buildCompactTile(BuildContext context, FavoriteItem item) {
+    final sourceName =
+        item.type.comicSource?.name ??
+        (item.type == ComicType.local ? 'Local'.tl : 'Unknown'.tl);
+    final image = comicCoverImageProvider(item);
+    final metaText = '${item.time} · $sourceName';
+    return Material(
+      key: Key(item.hashCode.toString()),
+      color: Colors.transparent,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 64,
+              decoration: BoxDecoration(
+                color: context.colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: image == null
+                  ? const SizedBox()
+                  : AnimatedImage(
+                      image: image,
+                      fit: BoxFit.cover,
+                      width: 48,
+                      height: 64,
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name.trim().replaceAll('\n', '').displayText,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w500,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    metaText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.colorScheme.onSurface.toOpacity(0.7),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              Icons.drag_handle,
+              color: context.colorScheme.onSurface.toOpacity(0.55),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    var type = appdata.settings['comicDisplayMode'];
-    var tiles = comics.map(
-      (e) {
-        var comicSource = e.type.comicSource;
-        return ComicTile(
-          key: Key(e.hashCode.toString()),
-          enableLongPressed: false,
-          comic: Comic(
-            e.name,
-            e.coverPath,
-            e.id,
-            e.author,
-            e.tags,
-            type == 'detailed'
-                ? "${e.time} | ${comicSource?.name ?? "Unknown"}"
-                : "${e.type.comicSource?.name ?? "Unknown"} | ${e.time}",
-            comicSource?.key ??
-                (e.type == ComicType.local ? "local" : "Unknown"),
-            null,
-            null,
-          ),
-        );
-      },
-    ).toList();
+    final useCompactList = context.width < changePoint;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final rowHeight = textScale > 1.2
+        ? 96.0
+        : textScale > 1.05
+        ? 92.0
+        : 88.0;
+    final type = appdata.settings['comicDisplayMode'];
+    final tiles = useCompactList
+        ? comics.map((e) => _buildCompactTile(context, e)).toList()
+        : comics.map((e) {
+            final comicSource = e.type.comicSource;
+            return ComicTile(
+              key: Key(e.hashCode.toString()),
+              enableLongPressed: false,
+              comic: Comic(
+                e.name,
+                e.coverPath,
+                e.id,
+                e.author,
+                e.tags,
+                type == 'detailed'
+                    ? "${e.time} | ${comicSource?.name ?? "Unknown"}"
+                    : "${e.type.comicSource?.name ?? "Unknown"} | ${e.time}",
+                comicSource?.key ??
+                    (e.type == ComicType.local ? "local" : "Unknown"),
+                null,
+                null,
+              ),
+            );
+          }).toList();
     return Scaffold(
       appBar: Appbar(
         title: Text("Reorder".tl),
@@ -1070,6 +1149,14 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
           ),
         ),
         builder: (children) {
+          if (useCompactList) {
+            return ListView(
+              key: const ValueKey('reorder-compact-list'),
+              controller: _scrollController,
+              itemExtent: rowHeight,
+              children: children,
+            );
+          }
           return GridView(
             key: _key,
             controller: _scrollController,
