@@ -1032,7 +1032,19 @@
     "Request failed.": "请求失败。",
     "Invalid URL or corrupted data format.": "地址无效或数据格式损坏。",
     "Failed to read or write local file.": "读写本地文件失败。",
-    "Archive or backup file is corrupted or incomplete.": "压缩包或备份文件已损坏或不完整。"
+    "Archive or backup file is corrupted or incomplete.": "压缩包或备份文件已损坏或不完整。",
+    "Date - New → Old": "日期 - 新→旧",
+    "Date - Old → New": "日期 - 旧→新",
+    "Name - A → Z": "名称 - A→Z",
+    "Name - Z → A": "名称 - Z→A",
+    "Size - Large → Small": "体积 - 大→小",
+    "Size - Small → Large": "体积 - 小→大",
+    "Adjust current sort order": "调整当前排序顺序",
+    "Local downloads folder": "本地下载收藏夹",
+    "After reading a comic": "阅读后漫画",
+    "Reset default sort order": "恢复默认排序",
+    "Clear manual sort order for Date, Name, and Size? Selected sort directions will be kept.": "清空日期、名称和体积三个字段的全部手动顺序？各字段当前选择的方向会保留。",
+    "Default sort order restored": "已恢复默认排序"
   },
   "zh_TW": {
     "Download Concurrency (Network)": "下載並發（網路）",
@@ -2057,6 +2069,18 @@
     "Request failed.": "請求失敗。",
     "Invalid URL or corrupted data format.": "位址無效或資料格式損毀。",
     "Failed to read or write local file.": "讀寫本機檔案失敗。",
-    "Archive or backup file is corrupted or incomplete.": "壓縮檔或備份檔已損毀或不完整。"
+    "Archive or backup file is corrupted or incomplete.": "壓縮檔或備份檔已損毀或不完整。",
+    "Date - New → Old": "日期 - 新→舊",
+    "Date - Old → New": "日期 - 舊→新",
+    "Name - A → Z": "名稱 - A→Z",
+    "Name - Z → A": "名稱 - Z→A",
+    "Size - Large → Small": "體積 - 大→小",
+    "Size - Small → Large": "體積 - 小→大",
+    "Adjust current sort order": "調整目前排序順序",
+    "Local downloads folder": "本機下載收藏夾",
+    "After reading a comic": "閱讀後漫畫",
+    "Reset default sort order": "恢復預設排序",
+    "Clear manual sort order for Date, Name, and Size? Selected sort directions will be kept.": "清空日期、名稱和體積三個欄位的全部手動順序？各欄位目前選擇的方向會保留。",
+    "Default sort order restored": "已恢復預設排序"
   }
 }

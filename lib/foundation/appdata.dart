@@ -91,7 +91,13 @@ class Appdata with Init {
     searchRecords = SearchHistoryEntry.decode(value);
   }
 
-  bool _isSavingData = false;
+  Future<void> _saveQueue = Future<void>.value();
+
+  Future<void> _runSerializedSave(Future<void> Function() action) {
+    final next = _saveQueue.then((_) => action());
+    _saveQueue = next.catchError((_) {});
+    return next;
+  }
 
   static final _invalidSetting = Object();
 
@@ -152,11 +158,7 @@ class Appdata with Init {
   }
 
   Future<void> saveData([bool sync = true]) async {
-    while (_isSavingData) {
-      await Future.delayed(const Duration(milliseconds: 20));
-    }
-    _isSavingData = true;
-    try {
+    await _runSerializedSave(() async {
       var futures = <Future>[];
       var json = toJson();
       var data = jsonEncode(json);
@@ -176,9 +178,7 @@ class Appdata with Init {
       futures.add(atomicWriteString(file4sync, data4sync));
 
       await Future.wait(futures);
-    } finally {
-      _isSavingData = false;
-    }
+    });
     if (sync) {
       DataSync().uploadData();
     }
@@ -499,17 +499,16 @@ class Appdata with Init {
 
   var implicitData = <String, dynamic>{};
 
-  void writeImplicitData() async {
-    while (_isSavingData) {
-      await Future.delayed(const Duration(milliseconds: 20));
-    }
-    _isSavingData = true;
-    try {
-      var file = File(FilePath.join(App.dataPath, 'implicitData.json'));
-      await atomicWriteString(file, jsonEncode(implicitData));
-    } finally {
-      _isSavingData = false;
-    }
+  void writeImplicitData() {
+    final encoded = jsonEncode(implicitData);
+    unawaited(
+      _runSerializedSave(() async {
+        var file = File(FilePath.join(App.dataPath, 'implicitData.json'));
+        await atomicWriteString(file, encoded);
+      }).catchError((Object error, StackTrace stack) {
+        Log.error('Appdata', 'Failed to save implicitData: $error', stack);
+      }),
+    );
   }
 
   @override
@@ -632,6 +631,7 @@ class Settings with ChangeNotifier {
     'theme_mode': 'system', // light, dark, system
     'newFavoriteAddTo': 'end', // start, end
     'moveFavoriteAfterRead': 'none', // none, end, start
+    'moveLocalComicAfterRead': 'none', // none, start, end
     'proxy': 'system', // direct, system, proxy string
     'explore_pages': [],
     'categories': [],

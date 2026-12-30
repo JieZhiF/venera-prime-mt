@@ -524,6 +524,7 @@ class _ReaderState extends State<Reader>
     setImageCacheSize();
     Future.delayed(const Duration(milliseconds: 200), () {
       LocalFavoritesManager().onRead(cid, type);
+      LocalManager().onRead(cid, type);
     });
   }
 

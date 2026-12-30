@@ -195,6 +195,51 @@ class _LocalFavoritesSettingsState extends State<LocalFavoritesSettings> {
           },
           actionTitle: 'Delete'.tl,
         ).toSliver(),
+        _SettingPartTitle(
+          title: "Local downloads folder".tl,
+          icon: Icons.download_outlined,
+        ),
+        SelectSetting(
+          title: "After reading a comic".tl,
+          settingKey: "moveLocalComicAfterRead",
+          optionTranslation: {
+            "none": "None".tl,
+            "start": "Start".tl,
+            "end": "End".tl,
+          },
+        ).toSliver(),
+        _CallbackSetting(
+          title: "Reset default sort order".tl,
+          actionTitle: "Reset".tl,
+          callback: () async {
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text("Reset default sort order".tl),
+                content: Text(
+                  "Clear manual sort order for Date, Name, and Size? Selected sort directions will be kept."
+                      .tl,
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: Text("Cancel".tl),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: Text("Reset".tl),
+                  ),
+                ],
+              ),
+            );
+            if (confirmed == true) {
+              LocalManager().resetSortOrders();
+              if (context.mounted) {
+                context.showMessage(message: "Default sort order restored".tl);
+              }
+            }
+          },
+        ).toSliver(),
       ],
     );
   }

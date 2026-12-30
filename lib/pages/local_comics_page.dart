@@ -57,6 +57,7 @@ class LocalComicsPage extends StatefulWidget {
 }
 
 const _localComicSizesKey = 'local_comic_sizes';
+const _localSortNameMigrationKey = 'local_sort_migrated_name_v1';
 
 class _ComicSizeKey {
   _ComicSizeKey(LocalComic comic)
@@ -88,6 +89,7 @@ class _ComicSizeKey {
 
 class _LocalComicSizeCache {
   final _inFlightOrResolved = <_ComicSizeKey, Future<int>>{};
+  final _resolvedBytes = <_ComicSizeKey, int>{};
   final _failedKeys = <_ComicSizeKey>{};
   Timer? _persistTimer;
   int _mountedPages = 0;
@@ -144,6 +146,29 @@ class _LocalComicSizeCache {
     });
   }
 
+  int? peek(LocalComic comic) {
+    final key = _ComicSizeKey(comic);
+    final resolved = _resolvedBytes[key];
+    if (resolved != null) return resolved;
+    final persisted = _parsePersistedSize(_persistedMap()[key.baseDir], key);
+    if (persisted != null) {
+      _resolvedBytes[key] = persisted;
+      _inFlightOrResolved.putIfAbsent(key, () => Future<int>.value(persisted));
+    }
+    return persisted;
+  }
+
+  Map<(String, int), int> knownSizes(Iterable<LocalComic> comics) {
+    final result = <(String, int), int>{};
+    for (final comic in comics) {
+      final bytes = peek(comic);
+      if (bytes != null) {
+        result[(comic.id, comic.comicType.value)] = bytes;
+      }
+    }
+    return result;
+  }
+
   Future<int> get(LocalComic comic) {
     final key = _ComicSizeKey(comic);
     final existing = _inFlightOrResolved[key];
@@ -151,6 +176,7 @@ class _LocalComicSizeCache {
 
     final persistedSize = _parsePersistedSize(_persistedMap()[key.baseDir], key);
     if (persistedSize != null) {
+      _resolvedBytes[key] = persistedSize;
       final future = Future<int>.value(persistedSize);
       _inFlightOrResolved[key] = future;
       return future;
@@ -163,6 +189,7 @@ class _LocalComicSizeCache {
         if (gen == _generation &&
             identical(_inFlightOrResolved[key], future)) {
           _failedKeys.remove(key);
+          _resolvedBytes[key] = bytes;
           _persistedMap()[key.baseDir] = [
             key.createdAtMs,
             key.chaptersDigest,
@@ -187,12 +214,14 @@ class _LocalComicSizeCache {
   void retryFailedAndPrune(Iterable<LocalComic> allComics) {
     for (final key in _failedKeys) {
       _inFlightOrResolved.remove(key);
+      _resolvedBytes.remove(key);
     }
     _failedKeys.clear();
 
     final activeKeys = {for (final c in allComics) _ComicSizeKey(c)};
     final activeByDir = {for (final k in activeKeys) k.baseDir: k};
     _inFlightOrResolved.removeWhere((k, _) => !activeKeys.contains(k));
+    _resolvedBytes.removeWhere((k, _) => !activeKeys.contains(k));
 
     final persisted = _persistedMap();
     var removed = false;
@@ -219,6 +248,7 @@ class _LocalComicSizeCache {
     _persistTimer = null;
     _dirty = false;
     _inFlightOrResolved.clear();
+    _resolvedBytes.clear();
     _failedKeys.clear();
   }
 
@@ -234,12 +264,14 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   List<LocalComic> comics = const [];
 
   late LocalSortType sortType;
-  Map<(String, int), DateTime> _historyTimes = const {};
+  late Map<LocalSortField, bool> _fieldDescending;
 
   int? folder;
   bool uncategorized = false;
-  bool customOrder = false;
   LocalFavoriteFilter favoriteFilter = LocalFavoriteFilter.all;
+
+  Timer? _sizeSortRefreshTimer;
+  final _pendingSizeSortKeys = <_ComicSizeKey>{};
 
   String keyword = "";
 
@@ -255,23 +287,91 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     update();
   }
 
+  void _scheduleSizeSortRefresh() {
+    if (!mounted || sortType.field != LocalSortField.size) return;
+    if (_pendingSizeSortKeys.isEmpty) {
+      _sizeSortRefreshTimer?.cancel();
+      _sizeSortRefreshTimer = null;
+      update();
+      return;
+    }
+    _sizeSortRefreshTimer ??= Timer(const Duration(milliseconds: 80), () {
+      _sizeSortRefreshTimer = null;
+      if (mounted && sortType.field == LocalSortField.size) {
+        update();
+      }
+    });
+  }
+
+  bool _matchesCurrentFolder(
+    LocalComic comic,
+    Map<(String, int), ({int? folder, int position})> placements,
+  ) {
+    final assigned = placements[(comic.id, comic.comicType.value)]?.folder;
+    return uncategorized
+        ? assigned == null
+        : folder == null || assigned == folder;
+  }
+
+  void _ensureSizesForSort(List<LocalComic> allComics) {
+    for (final comic in allComics) {
+      if (_comicSizeCache.peek(comic) != null) continue;
+      final key = _ComicSizeKey(comic);
+      if (!_pendingSizeSortKeys.add(key)) continue;
+      _comicSizeCache.get(comic).then(
+        (_) {
+          _pendingSizeSortKeys.remove(key);
+          _scheduleSizeSortRefresh();
+        },
+        onError: (_) {
+          _pendingSizeSortKeys.remove(key);
+        },
+      );
+    }
+  }
+
+  Future<bool> _awaitSizesForReorder(List<LocalComic> allComics) async {
+    final missing = [
+      for (final comic in allComics)
+        if (_comicSizeCache.peek(comic) == null) comic,
+    ];
+    if (missing.isEmpty) return true;
+    var cancelled = false;
+    final cancelCompleter = Completer<void>();
+    final loading = showLoadingDialog(
+      context,
+      message: 'Loading'.tl,
+      onCancel: () {
+        cancelled = true;
+        if (!cancelCompleter.isCompleted) cancelCompleter.complete();
+      },
+    );
+    try {
+      final sizesFuture = Future.wait([
+        for (final comic in missing)
+          _comicSizeCache.get(comic).then<void>((_) {}, onError: (_) {}),
+      ]);
+      await Future.any([sizesFuture, cancelCompleter.future]);
+    } finally {
+      loading.close();
+    }
+    return !cancelled;
+  }
+
   void update() {
     if (!mounted) return;
     final placements = LocalManager().library.placements;
-    _historyTimes = HistoryManager().getAllTimes();
+    final allComics = LocalManager().getComics(
+      LocalSortType.timeDesc,
+      applyManualOrder: false,
+    );
+    final sizes = sortType.field == LocalSortField.size
+        ? _comicSizeCache.knownSizes(allComics)
+        : null;
     final items = keyword.isEmpty
-        ? LocalManager().getComics(sortType, historyTimes: _historyTimes)
-        : LocalManager().search(
-            keyword,
-            sortType: sortType,
-            historyTimes: _historyTimes,
-          );
-    items.removeWhere((c) {
-      final assigned = placements[(c.id, c.comicType.value)]?.folder;
-      return uncategorized
-          ? assigned != null
-          : folder != null && assigned != folder;
-    });
+        ? LocalManager().sortComics(allComics, sortType: sortType, sizes: sizes)
+        : LocalManager().search(keyword, sortType: sortType, sizes: sizes);
+    items.removeWhere((c) => !_matchesCurrentFolder(c, placements));
     if (favoriteFilter != LocalFavoriteFilter.all) {
       final favorites = LocalFavoritesManager();
       items.removeWhere((c) {
@@ -280,29 +380,16 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         return favoriteFilter == LocalFavoriteFilter.favorited ? !isFav : isFav;
       });
     }
-    if (customOrder) {
-      final original = {for (var i = 0; i < items.length; i++) items[i]: i};
-      items.sort((a, b) {
-        final x = placements[(a.id, a.comicType.value)]?.position ?? 0x7fffffff;
-        final y = placements[(b.id, b.comicType.value)]?.position ?? 0x7fffffff;
-        return x == y ? original[a]!.compareTo(original[b]!) : x.compareTo(y);
-      });
-    }
     setState(() {
       comics = items;
       selectedComics.removeWhere(
         (c, _) => !items.any((v) => v.id == c.id && v.comicType == c.comicType),
       );
-      final isFiltered =
-          keyword.isNotEmpty ||
-          uncategorized ||
-          folder != null ||
-          favoriteFilter != LocalFavoriteFilter.all;
-      final allComics = isFiltered
-          ? LocalManager().getComics(LocalSortType.name)
-          : items;
       _comicSizeCache.retryFailedAndPrune(allComics);
     });
+    if (sortType.field == LocalSortField.size) {
+      _ensureSizesForSort(allComics);
+    }
   }
 
   Future<int> _sizeFutureFor(LocalComic comic) => _comicSizeCache.get(comic);
@@ -440,77 +527,214 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
   }
 
-  Future<void> _reorder({bool folders = false}) async {
-    final entries = folders
-        ? LocalManager().library.folders
-              .map((f) => (key: f.id as Object, label: f.name))
-              .toList()
-        : comics
-              .map(
-                (c) =>
-                    (key: (c.id, c.comicType.value) as Object, label: c.title),
-              )
-              .toList();
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, refresh) => AlertDialog(
-          title: Text((folders ? 'Sort folders' : 'Custom order').tl),
-          content: SizedBox(
-            width: 480,
-            height: 400,
-            child: ReorderableListView.builder(
-              itemCount: entries.length,
-              onReorder: (oldIndex, newIndex) => refresh(() {
-                if (newIndex > oldIndex) newIndex--;
-                entries.insert(newIndex, entries.removeAt(oldIndex));
-              }),
-              itemBuilder: (context, index) => ListTile(
-                key: ValueKey(entries[index].key),
-                title: Text(entries[index].label),
-                contentPadding: const EdgeInsets.only(left: 12, right: 48),
-              ),
+  Future<void> _showReorderDialog<K extends Object>({
+    required String title,
+    required List<({K key, String label})> entries,
+    required void Function(int oldIndex, int newIndex) onMoved,
+    required VoidCallback onSave,
+  }) => showDialog<void>(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (context, refresh) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 480,
+          height: 400,
+          child: ReorderableListView.builder(
+            itemCount: entries.length,
+            onReorder: (oldIndex, newIndex) => refresh(() {
+              if (newIndex > oldIndex) newIndex--;
+              if (oldIndex == newIndex) return;
+              entries.insert(newIndex, entries.removeAt(oldIndex));
+              onMoved(oldIndex, newIndex);
+            }),
+            itemBuilder: (context, index) => ListTile(
+              key: ValueKey(entries[index].key),
+              title: Text(entries[index].label),
+              contentPadding: const EdgeInsets.only(left: 12, right: 48),
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text('Cancel'.tl),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (folders) {
-                  LocalManager().library.reorderFolders(
-                    entries.map((e) => e.key as int).toList(),
-                  );
-                } else {
-                  LocalManager().library.reorderComics(
-                    entries.map((e) => e.key as (String, int)).toList(),
-                  );
-                  customOrder = true;
-                  appdata.implicitData['local_custom_order'] = true;
-                  appdata.writeImplicitData();
-                }
-                Navigator.pop(dialogContext);
-                update();
-              },
-              child: Text('Save'.tl),
-            ),
-          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text('Cancel'.tl),
+          ),
+          FilledButton(
+            onPressed: () {
+              onSave();
+              Navigator.pop(dialogContext);
+            },
+            child: Text('Save'.tl),
+          ),
+        ],
       ),
+    ),
+  );
+
+  Future<void> _reorder({bool folders = false}) async {
+    if (folders) {
+      final entries = LocalManager().library.folders
+          .map((f) => (key: f.id, label: f.name))
+          .toList();
+      await _showReorderDialog<int>(
+        title: 'Sort folders'.tl,
+        entries: entries,
+        onMoved: (_, _) {},
+        onSave: () {
+          LocalManager().library.reorderFolders(
+            entries.map((e) => e.key).toList(),
+          );
+          update();
+        },
+      );
+      return;
+    }
+
+    final field = sortType.field;
+    final isReversed = sortType.isDescending != field.defaultDescending;
+    final placements = LocalManager().library.placements;
+    final allComics = LocalManager().getComics(
+      LocalSortType.timeDesc,
+      applyManualOrder: false,
     );
+    if (field == LocalSortField.size) {
+      final ready = await _awaitSizesForReorder(allComics);
+      if (!ready || !mounted) return;
+    }
+    final sizes = field == LocalSortField.size
+        ? _comicSizeCache.knownSizes(allComics)
+        : null;
+    final canonicalGlobal = LocalManager().sortComics(
+      allComics,
+      sortType: LocalSortType.fromField(
+        field,
+        descending: field.defaultDescending,
+      ),
+      sizes: sizes,
+    );
+    final existingOrder = LocalManager().library.sortOrder(field.value);
+    final globalDraft = List<LocalComic>.of(canonicalGlobal);
+    final visibleCanonical = canonicalGlobal
+        .where((c) => _matchesCurrentFolder(c, placements))
+        .toList();
+    final entries = (isReversed ? visibleCanonical.reversed : visibleCanonical)
+        .map((c) => (key: (c.id, c.comicType.value), label: c.title))
+        .toList();
+    final movedKeys = <(String, int)>{};
+
+    await _showReorderDialog<(String, int)>(
+      title: 'Adjust current sort order'.tl,
+      entries: entries,
+      onMoved: (_, newIndex) {
+        final movedKey = entries[newIndex].key;
+        movedKeys.add(movedKey);
+
+        final globalIdx = globalDraft.indexWhere(
+          (c) => (c.id, c.comicType.value) == movedKey,
+        );
+        if (globalIdx == -1) return;
+        final movedComic = globalDraft.removeAt(globalIdx);
+        if (newIndex < entries.length - 1) {
+          final nextKey = entries[newIndex + 1].key;
+          final anchorIdx = globalDraft.indexWhere(
+            (c) => (c.id, c.comicType.value) == nextKey,
+          );
+          if (anchorIdx != -1) {
+            globalDraft.insert(
+              isReversed ? anchorIdx + 1 : anchorIdx,
+              movedComic,
+            );
+            return;
+          }
+        }
+        if (newIndex > 0) {
+          final prevKey = entries[newIndex - 1].key;
+          final anchorIdx = globalDraft.indexWhere(
+            (c) => (c.id, c.comicType.value) == prevKey,
+          );
+          if (anchorIdx != -1) {
+            globalDraft.insert(
+              isReversed ? anchorIdx : anchorIdx + 1,
+              movedComic,
+            );
+            return;
+          }
+        }
+        globalDraft.add(movedComic);
+      },
+      onSave: () {
+        if (movedKeys.isNotEmpty) {
+          LocalManager().saveReorderedField(
+            field,
+            globalDraft,
+            newlyPinnedKeys: movedKeys,
+            existingOrder: existingOrder,
+          );
+        }
+      },
+    );
+  }
+
+  Map<LocalSortField, bool> _loadFieldDirections(LocalSortType initialSort) {
+    final dirs = {
+      for (final f in LocalSortField.values) f: f.defaultDescending,
+    };
+    final raw = appdata.implicitData['local_sort_directions'];
+    if (raw is Map) {
+      for (final f in LocalSortField.values) {
+        final v = raw[f.value];
+        if (v is bool) {
+          dirs[f] = v;
+        }
+      }
+    }
+    dirs[initialSort.field] = initialSort.isDescending;
+    return dirs;
+  }
+
+  String _sortOptionLabel(LocalSortField field, bool descending) =>
+      switch (field) {
+        LocalSortField.date =>
+          descending ? 'Date - New → Old'.tl : 'Date - Old → New'.tl,
+        LocalSortField.name =>
+          descending ? 'Name - Z → A'.tl : 'Name - A → Z'.tl,
+        LocalSortField.size =>
+          descending ? 'Size - Large → Small'.tl : 'Size - Small → Large'.tl,
+      };
+
+  LocalSortType _resolveInitialSortType() {
+    final rawSort = appdata.implicitData['local_sort'];
+    final migrated = appdata.implicitData[_localSortNameMigrationKey] == true;
+    if (!migrated) {
+      final shouldMigrateToName =
+          rawSort == null || rawSort.toString() == LocalSortType.timeDesc.value;
+      final resolved = shouldMigrateToName
+          ? LocalSortType.name
+          : LocalSortType.fromString(rawSort.toString());
+      if (shouldMigrateToName) {
+        appdata.implicitData['local_sort'] = LocalSortType.name.value;
+        final rawDirs = appdata.implicitData['local_sort_directions'];
+        final dirs = rawDirs is Map
+            ? Map<String, dynamic>.from(rawDirs)
+            : <String, dynamic>{};
+        dirs[LocalSortField.name.value] = LocalSortField.name.defaultDescending;
+        appdata.implicitData['local_sort_directions'] = dirs;
+      }
+      appdata.implicitData[_localSortNameMigrationKey] = true;
+      appdata.writeImplicitData();
+      return resolved;
+    }
+    return LocalSortType.fromString(rawSort?.toString());
   }
 
   @override
   void initState() {
     _comicSizeCache.onMount();
-    var sort = appdata.implicitData["local_sort"] ?? LocalSortType.timeDesc.value;
-    sortType = LocalSortType.fromString(sort);
-    customOrder = appdata.implicitData['local_custom_order'] == true;
+    sortType = _resolveInitialSortType();
+    _fieldDescending = _loadFieldDirections(sortType);
     update();
     LocalManager().addListener(update);
-    HistoryManager().addListener(update);
     LocalFavoritesManager().addListener(update);
     ComicSourceManager().addListener(update);
     super.initState();
@@ -518,52 +742,66 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
 
   @override
   void dispose() {
+    _sizeSortRefreshTimer?.cancel();
+    _sizeSortRefreshTimer = null;
+    _pendingSizeSortKeys.clear();
     _comicSizeCache.onDispose();
     LocalManager().removeListener(update);
-    HistoryManager().removeListener(update);
     LocalFavoritesManager().removeListener(update);
     ComicSourceManager().removeListener(update);
     super.dispose();
   }
 
   void sort() {
+    var draftField = sortType.field;
+    final draftDirs = Map<LocalSortField, bool>.of(_fieldDescending);
     showDialog(
       context: context,
       builder: (context) {
         return StatefulBuilder(
-          builder: (context, setState) {
+          builder: (context, setDialogState) {
             return ContentDialog(
               title: "Sort".tl,
-              content: RadioGroup<LocalSortType>(
-                groupValue: sortType,
-                onChanged: (v) {
-                  setState(() {
-                    sortType = v ?? sortType;
-                  });
-                },
-                child: Column(
-                  children: [
-                    RadioListTile<LocalSortType>(
-                      title: Text("Date Desc".tl),
-                      value: LocalSortType.timeDesc,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final field in LocalSortField.values)
+                    ListTile(
+                      key: ValueKey('local-sort-${field.value}'),
+                      leading: Icon(
+                        draftField == field
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        color: draftField == field
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                      title: Text(_sortOptionLabel(field, draftDirs[field]!)),
+                      onTap: () {
+                        setDialogState(() {
+                          if (draftField == field) {
+                            draftDirs[field] = !draftDirs[field]!;
+                          } else {
+                            draftField = field;
+                          }
+                        });
+                      },
                     ),
-                    RadioListTile<LocalSortType>(
-                      title: Text("Date".tl),
-                      value: LocalSortType.timeAsc,
-                    ),
-                    RadioListTile<LocalSortType>(
-                      title: Text("Name".tl),
-                      value: LocalSortType.name,
-                    ),
-                  ],
-                ),
+                ],
               ),
               actions: [
                 FilledButton(
                   onPressed: () {
-                    customOrder = false;
-                    appdata.implicitData['local_custom_order'] = false;
+                    _fieldDescending = draftDirs;
+                    sortType = LocalSortType.fromField(
+                      draftField,
+                      descending: draftDirs[draftField]!,
+                    );
                     appdata.implicitData["local_sort"] = sortType.value;
+                    appdata.implicitData["local_sort_directions"] = {
+                      for (final entry in _fieldDescending.entries)
+                        entry.key.value: entry.value,
+                    };
                     appdata.writeImplicitData();
                     Navigator.pop(context);
                     update();
@@ -827,7 +1065,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           ),
           MenuEntry(
             icon: Icons.swap_vert,
-            text: 'Custom order'.tl,
+            text: 'Adjust current sort order'.tl,
             onClick: () => _reorder(),
           ),
           MenuEntry(
@@ -1062,10 +1300,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           SliverGridComics(
             descriptionBuilder: (c) {
               final comic = c as LocalComic;
-              final time =
-                  _historyTimes[(comic.id, comic.comicType.value)] ??
-                  comic.createdAt;
-              return History.formatTime(time);
+              return History.formatTime(comic.createdAt);
             },
             descriptionBodyBuilder: (c) {
               final comic = c as LocalComic;

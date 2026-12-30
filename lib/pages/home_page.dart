@@ -845,7 +845,6 @@ class _LocalState extends State<_Local> {
     local = LocalManager().getRecent();
     count = LocalManager().count;
     LocalManager().addListener(onLocalComicsChange);
-    HistoryManager().addListener(onLocalComicsChange);
     ComicSourceManager().addListener(onLocalComicsChange);
     super.initState();
   }
@@ -853,7 +852,6 @@ class _LocalState extends State<_Local> {
   @override
   void dispose() {
     LocalManager().removeListener(onLocalComicsChange);
-    HistoryManager().removeListener(onLocalComicsChange);
     ComicSourceManager().removeListener(onLocalComicsChange);
     super.dispose();
   }

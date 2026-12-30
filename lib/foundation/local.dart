@@ -1018,6 +1018,7 @@ class LocalManager with ChangeNotifier {
         _upsertComicRow(comic);
       }
       _db.execute('COMMIT;');
+      library.compactSortOrders();
     } catch (_) {
       _db.execute('ROLLBACK;');
       rethrow;
@@ -1030,6 +1031,7 @@ class LocalManager with ChangeNotifier {
       id,
       comicType.value,
     ]);
+    library.compactSortOrders();
     if (existing != null) {
       unawaited(invalidateLocalComicCover(existing));
     }
@@ -1043,60 +1045,289 @@ class LocalManager with ChangeNotifier {
 
   late LocalLibrary library;
 
-  static void _sortByDisplayTime(
-    List<LocalComic> comics, {
-    required bool descending,
-    Map<(String, int), DateTime>? historyTimes,
+  /// Compares two local comics in the canonical default direction for [field]:
+  /// - [LocalSortField.date]: newest `createdAt` first
+  /// - [LocalSortField.name]: natural A->Z (case-insensitive)
+  /// - [LocalSortField.size]: largest known directory size first
+  static int compareComics(
+    LocalComic a,
+    LocalComic b,
+    LocalSortField field, {
+    Map<(String, int), int>? sizes,
   }) {
-    if (comics.length <= 1) return;
-    final resolvedTimes = historyTimes ?? HistoryManager().getAllTimes();
-    DateTime effectiveTime(LocalComic comic) =>
-        resolvedTimes[(comic.id, comic.comicType.value)] ?? comic.createdAt;
-    comics.sort((a, b) {
-      final timeCmp = effectiveTime(a).compareTo(effectiveTime(b));
-      if (timeCmp != 0) return descending ? -timeCmp : timeCmp;
-      final createdCmp = a.createdAt.compareTo(b.createdAt);
-      if (createdCmp != 0) return descending ? -createdCmp : createdCmp;
-      if (a.comicType == ComicType.local && b.comicType == ComicType.local) {
-        final aId = int.tryParse(a.id);
-        final bId = int.tryParse(b.id);
-        if (aId != null && bId != null && aId != bId) {
-          return descending ? bId.compareTo(aId) : aId.compareTo(bId);
+    switch (field) {
+      case LocalSortField.date:
+        final createdCmp = b.createdAt.compareTo(a.createdAt);
+        if (createdCmp != 0) return createdCmp;
+        if (a.comicType == ComicType.local && b.comicType == ComicType.local) {
+          final aId = int.tryParse(a.id);
+          final bId = int.tryParse(b.id);
+          if (aId != null && bId != null && aId != bId) {
+            return bId.compareTo(aId);
+          }
+        }
+        return _compareTitleAndIdentity(a, b);
+      case LocalSortField.name:
+        return _compareTitleAndIdentity(a, b);
+      case LocalSortField.size:
+        final aSize = sizes?[(a.id, a.comicType.value)];
+        final bSize = sizes?[(b.id, b.comicType.value)];
+        if (aSize != null && bSize != null) {
+          final sizeCmp = bSize.compareTo(aSize);
+          if (sizeCmp != 0) return sizeCmp;
+        } else if (aSize != null) {
+          return -1;
+        } else if (bSize != null) {
+          return 1;
+        }
+        final createdCmp = b.createdAt.compareTo(a.createdAt);
+        if (createdCmp != 0) return createdCmp;
+        return _compareTitleAndIdentity(a, b);
+    }
+  }
+
+  static int _compareTitleAndIdentity(LocalComic a, LocalComic b) {
+    final natCmp = naturalCompare(a.title, b.title);
+    if (natCmp != 0) return natCmp;
+    final rawCmp = a.title.compareTo(b.title);
+    if (rawCmp != 0) return rawCmp;
+    final idCmp = a.id.compareTo(b.id);
+    if (idCmp != 0) return idCmp;
+    return a.comicType.value.compareTo(b.comicType.value);
+  }
+
+  /// Merges pinned manual positions with automatic logical ordering for
+  /// unpinned existing items and inserts brand-new items at their logical
+  /// boundary while preserving any contiguous end-pinned suffix.
+  static List<LocalComic> _mergeSortOrder({
+    required List<LocalComic> items,
+    required int Function(LocalComic a, LocalComic b) defaultCompare,
+    required Map<(String, int), ({int position, bool pinned})> order,
+  }) {
+    if (items.length <= 1 || order.isEmpty) {
+      return List<LocalComic>.of(items)..sort(defaultCompare);
+    }
+    final pinned = <(int, LocalComic)>[];
+    final unpinnedExisting = <LocalComic>[];
+    final newItems = <LocalComic>[];
+    for (final item in items) {
+      final entry = order[(item.id, item.comicType.value)];
+      if (entry == null) {
+        newItems.add(item);
+      } else if (entry.pinned) {
+        pinned.add((entry.position, item));
+      } else {
+        unpinnedExisting.add(item);
+      }
+    }
+    final existingCount = pinned.length + unpinnedExisting.length;
+    if (existingCount == 0) {
+      return List<LocalComic>.of(items)..sort(defaultCompare);
+    }
+
+    pinned.sort((a, b) {
+      final cmp = a.$1.compareTo(b.$1);
+      return cmp != 0 ? cmp : defaultCompare(a.$2, b.$2);
+    });
+    unpinnedExisting.sort(defaultCompare);
+
+    final merged = List<LocalComic?>.filled(existingCount, null);
+    for (final entry in pinned) {
+      final desired = entry.$1.clamp(0, merged.length - 1);
+      var target = desired;
+      while (target < merged.length && merged[target] != null) {
+        target++;
+      }
+      if (target >= merged.length) {
+        target = desired - 1;
+        while (target >= 0 && merged[target] != null) {
+          target--;
         }
       }
-      return a.title.compareTo(b.title);
-    });
+      merged[target] = entry.$2;
+    }
+    var unpinnedIndex = 0;
+    for (var i = 0; i < merged.length; i++) {
+      if (merged[i] == null) {
+        merged[i] = unpinnedExisting[unpinnedIndex++];
+      }
+    }
+    final result = [for (final item in merged) item!];
+    if (newItems.isEmpty) return result;
+
+    final pinnedKeys = {for (final p in pinned) (p.$2.id, p.$2.comicType.value)};
+    var trailingPinned = 0;
+    for (var i = result.length - 1; i >= 0; i--) {
+      if (pinnedKeys.contains((result[i].id, result[i].comicType.value))) {
+        trailingPinned++;
+      } else {
+        break;
+      }
+    }
+    if (trailingPinned == result.length) {
+      trailingPinned = 0;
+    }
+
+    newItems.sort(defaultCompare);
+    for (final incoming in newItems) {
+      final limit = result.length - trailingPinned;
+      var insertAt = limit;
+      for (var i = 0; i < limit; i++) {
+        if (defaultCompare(incoming, result[i]) < 0) {
+          insertAt = i;
+          break;
+        }
+      }
+      result.insert(insertAt, incoming);
+    }
+    return result;
+  }
+
+  List<LocalComic> sortComics(
+    List<LocalComic> comics, {
+    required LocalSortType sortType,
+    Map<(String, int), int>? sizes,
+    bool applyManualOrder = true,
+  }) {
+    if (comics.length <= 1) return List<LocalComic>.of(comics);
+    final field = sortType.field;
+    int defaultCmp(LocalComic a, LocalComic b) =>
+        compareComics(a, b, field, sizes: sizes);
+    final order = applyManualOrder
+        ? library.sortOrder(field.value)
+        : const <(String, int), ({int position, bool pinned})>{};
+    final canonical = _mergeSortOrder(
+      items: comics,
+      defaultCompare: defaultCmp,
+      order: order,
+    );
+    if (sortType.isDescending == field.defaultDescending) {
+      return canonical;
+    }
+    final reversed = canonical.reversed.toList();
+    if (field == LocalSortField.size && sizes != null) {
+      final knownOrPinned = <LocalComic>[];
+      final unpinnedUnknown = <LocalComic>[];
+      for (final comic in reversed) {
+        final key = (comic.id, comic.comicType.value);
+        final isPinned = order[key]?.pinned ?? false;
+        if (sizes[key] != null || isPinned) {
+          knownOrPinned.add(comic);
+        } else {
+          unpinnedUnknown.add(comic);
+        }
+      }
+      return [...knownOrPinned, ...unpinnedUnknown];
+    }
+    return reversed;
   }
 
   List<LocalComic> _queryComics({
     required LocalSortType sortType,
     String? whereClause,
     List<Object?> params = const [],
-    Map<(String, int), DateTime>? historyTimes,
+    Map<(String, int), int>? sizes,
+    bool applyManualOrder = true,
   }) {
-    final where = whereClause == null ? '' : 'WHERE $whereClause';
-    final column = sortType == LocalSortType.name ? 'title' : 'created_at';
-    final direction = sortType == LocalSortType.timeAsc ? 'ASC' : 'DESC';
-    final res = _db.select('''
-      SELECT * FROM comics
-      $where
-      ORDER BY $column $direction;
-    ''', params);
-    final comics = res.map((row) => LocalComic.fromRow(row)).toList();
-    if (sortType != LocalSortType.name) {
-      _sortByDisplayTime(
-        comics,
-        descending: sortType == LocalSortType.timeDesc,
-        historyTimes: historyTimes,
+    if (whereClause != null &&
+        applyManualOrder &&
+        library.hasSortOrder(sortType.field.value)) {
+      final matchedKeys = _db
+          .select(
+            'SELECT id, comic_type FROM comics WHERE $whereClause;',
+            params,
+          )
+          .map((row) => (row['id'] as String, row['comic_type'] as int))
+          .toSet();
+      if (matchedKeys.isEmpty) return [];
+      final global = getComics(
+        sortType,
+        sizes: sizes,
+        applyManualOrder: true,
       );
+      return global
+          .where((c) => matchedKeys.contains((c.id, c.comicType.value)))
+          .toList();
     }
-    return comics;
+    final where = whereClause == null ? '' : 'WHERE $whereClause';
+    final res = _db.select('SELECT * FROM comics $where;', params);
+    final comics = res.map((row) => LocalComic.fromRow(row)).toList();
+    return sortComics(
+      comics,
+      sortType: sortType,
+      sizes: sizes,
+      applyManualOrder: applyManualOrder,
+    );
   }
 
   List<LocalComic> getComics(
     LocalSortType sortType, {
-    Map<(String, int), DateTime>? historyTimes,
-  }) => _queryComics(sortType: sortType, historyTimes: historyTimes);
+    Map<(String, int), int>? sizes,
+    bool applyManualOrder = true,
+  }) => _queryComics(
+    sortType: sortType,
+    sizes: sizes,
+    applyManualOrder: applyManualOrder,
+  );
+
+  /// Saves the manual sort order for [field] preserving existing `pinned`
+  /// flags and marking [newlyPinnedKeys] as pinned, then notifies listeners.
+  void saveReorderedField(
+    LocalSortField field,
+    List<LocalComic> orderedComics, {
+    required Set<(String, int)> newlyPinnedKeys,
+    Map<(String, int), ({int position, bool pinned})>? existingOrder,
+  }) {
+    if (!isInitialized) return;
+    final currentOrder = existingOrder ?? library.sortOrder(field.value);
+    library.saveSortOrder(field.value, [
+      for (final c in orderedComics)
+        (
+          id: c.id,
+          comicType: c.comicType.value,
+          pinned:
+              newlyPinnedKeys.contains((c.id, c.comicType.value)) ||
+              (currentOrder[(c.id, c.comicType.value)]?.pinned ?? false),
+        ),
+    ]);
+    notifyListeners();
+  }
+
+  /// Moves a read comic to the start or end of the Date manual order when
+  /// enabled by `moveLocalComicAfterRead`. Never modifies `createdAt`, card
+  /// date, reading history, or Name/Size orders.
+  void onRead(String id, ComicType comicType) {
+    final mode = appdata.settings['moveLocalComicAfterRead'];
+    if (mode != 'start' && mode != 'end') return;
+    if (!isInitialized || find(id, comicType) == null) return;
+    final key = (id, comicType.value);
+    final existingOrder = library.sortOrder(LocalSortField.date.value);
+    final canonical = getComics(LocalSortType.timeDesc);
+    final targetIndex = canonical.indexWhere(
+      (c) => c.id == id && c.comicType == comicType,
+    );
+    if (targetIndex == -1) return;
+    final moved = canonical.removeAt(targetIndex);
+    if (mode == 'start') {
+      canonical.insert(0, moved);
+    } else {
+      canonical.add(moved);
+    }
+    saveReorderedField(
+      LocalSortField.date,
+      canonical,
+      newlyPinnedKeys: {key},
+      existingOrder: existingOrder,
+    );
+  }
+
+  /// Clears manual sort order for Date, Name, and Size while keeping each
+  /// field's remembered direction.
+  void resetSortOrders() {
+    if (!isInitialized) return;
+    library.clearAllSortOrders();
+    notifyListeners();
+  }
 
   LocalComic? find(String id, ComicType comicType) {
     final res = _db.select(
@@ -1123,7 +1354,7 @@ class LocalManager with ChangeNotifier {
   }
 
   List<LocalComic> getRecent() {
-    final comics = getComics(LocalSortType.timeDesc);
+    final comics = getComics(LocalSortType.timeDesc, applyManualOrder: false);
     return comics.length > 20 ? comics.sublist(0, 20) : comics;
   }
 
@@ -1150,13 +1381,15 @@ class LocalManager with ChangeNotifier {
 
   List<LocalComic> search(
     String keyword, {
-    LocalSortType sortType = LocalSortType.timeDesc,
-    Map<(String, int), DateTime>? historyTimes,
+    LocalSortType sortType = LocalSortType.name,
+    Map<(String, int), int>? sizes,
+    bool applyManualOrder = true,
   }) => _queryComics(
     sortType: sortType,
     whereClause: 'title LIKE ? OR tags LIKE ? OR subtitle LIKE ?',
     params: ['%$keyword%', '%$keyword%', '%$keyword%'],
-    historyTimes: historyTimes,
+    sizes: sizes,
+    applyManualOrder: applyManualOrder,
   );
 
   bool _inLibrary(String dir) => getComics(
@@ -2161,6 +2394,7 @@ class LocalManager with ChangeNotifier {
         c.id,
         c.comicType.value,
       ]);
+      library.compactSortOrders();
     }
     var shouldRemovedDirs = <Directory>[];
     for (var chapter in chapters) {
@@ -2212,6 +2446,7 @@ class LocalManager with ChangeNotifier {
       return;
     }
     _db.execute('COMMIT;');
+    library.compactSortOrders();
 
     var comicIDs = comics.map((e) => ComicID(e.comicType, e.id)).toList();
 
@@ -2825,22 +3060,63 @@ class ChapterIndexRebuildResult {
       failed;
 }
 
+enum LocalSortField {
+  date("date", defaultDescending: true),
+  name("name", defaultDescending: false),
+  size("size", defaultDescending: true);
+
+  final String value;
+  final bool defaultDescending;
+
+  const LocalSortField(this.value, {required this.defaultDescending});
+
+  static LocalSortField fromString(String? value) {
+    for (final field in values) {
+      if (field.value == value) return field;
+    }
+    return name;
+  }
+}
+
 enum LocalSortType {
   name("name"),
+  nameDesc("name_desc"),
   timeAsc("time_asc"),
-  timeDesc("time_desc");
+  timeDesc("time_desc"),
+  sizeDesc("size_desc"),
+  sizeAsc("size_asc");
 
   final String value;
 
   const LocalSortType(this.value);
 
-  static LocalSortType fromString(String value) {
+  LocalSortField get field => switch (this) {
+    timeDesc || timeAsc => LocalSortField.date,
+    name || nameDesc => LocalSortField.name,
+    sizeDesc || sizeAsc => LocalSortField.size,
+  };
+
+  bool get isDescending => switch (this) {
+    timeDesc || nameDesc || sizeDesc => true,
+    timeAsc || name || sizeAsc => false,
+  };
+
+  static LocalSortType fromField(
+    LocalSortField field, {
+    required bool descending,
+  }) => switch (field) {
+    LocalSortField.date => descending ? timeDesc : timeAsc,
+    LocalSortField.name => descending ? nameDesc : name,
+    LocalSortField.size => descending ? sizeDesc : sizeAsc,
+  };
+
+  static LocalSortType fromString(String? value) {
     for (var type in values) {
       if (type.value == value) {
         return type;
       }
     }
-    return timeDesc;
+    return name;
   }
 }
 

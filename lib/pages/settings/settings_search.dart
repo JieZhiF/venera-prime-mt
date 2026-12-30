@@ -886,6 +886,18 @@ final List<SettingsSearchEntry> kSettingsSearchEntries = [
     titleKey: "Delete all unavailable local favorite items",
     keywords: ["delete", "invalid", "unavailable", "清理失效收藏"],
   ),
+  const SettingsSearchEntry(
+    categoryIndex: 3,
+    categoryKey: "Local Favorites",
+    titleKey: "After reading a comic",
+    keywords: ["local", "download", "read", "sort", "阅读后漫画", "本地下载收藏夹"],
+  ),
+  const SettingsSearchEntry(
+    categoryIndex: 3,
+    categoryKey: "Local Favorites",
+    titleKey: "Reset default sort order",
+    keywords: ["local", "download", "sort", "reset", "恢复默认排序", "本地下载收藏夹"],
+  ),
 
   // 4: APP
   const SettingsSearchEntry(
