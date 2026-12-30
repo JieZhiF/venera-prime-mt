@@ -31,10 +31,6 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
 
   Map<Comic, bool> selectedComics = {};
 
-  var selectedLocalFolders = <String>{};
-
-  late List<String> added = [];
-
   String keyword = "";
   bool searchHasUpper = false;
 
@@ -798,6 +794,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   }
 
   void favoriteOption(String option) {
+    final selectedLocalFolders = <String>{};
     var targetFolders = LocalFavoritesManager()
         .folderNames
         .where((folder) => folder != favPage.folder)
@@ -849,16 +846,6 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                             );
                           }
                           var folder = targetFolders[index];
-                          var disabled = false;
-                          if (selectedLocalFolders.isNotEmpty) {
-                            if (added.contains(folder) &&
-                                !added.contains(selectedLocalFolders.first)) {
-                              disabled = true;
-                            } else if (!added.contains(folder) &&
-                                added.contains(selectedLocalFolders.first)) {
-                              disabled = true;
-                            }
-                          }
                           return CheckboxListTile(
                             title: Row(
                               children: [
@@ -867,17 +854,15 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                               ],
                             ),
                             value: selectedLocalFolders.contains(folder),
-                            onChanged: disabled
-                                ? null
-                                : (v) {
-                                    setState(() {
-                                      if (v!) {
-                                        selectedLocalFolders.add(folder);
-                                      } else {
-                                        selectedLocalFolders.remove(folder);
-                                      }
-                                    });
-                                  },
+                            onChanged: (v) {
+                              setState(() {
+                                if (v == true) {
+                                  selectedLocalFolders.add(folder);
+                                } else {
+                                  selectedLocalFolders.remove(folder);
+                                }
+                              });
+                            },
                           );
                         },
                       ),
@@ -1274,7 +1259,7 @@ class _LocalFavoritesFilterDialogState
     ).paddingTop(context.padding.top);
     return ContentDialog(
       content: DefaultTabController(
-        length: 2,
+        length: optionTypes.length,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 import 'package:dio/io.dart';
 import 'package:enough_convert/enough_convert.dart';
-import 'package:flutter/foundation.dart' show protected;
+import 'package:flutter/foundation.dart' show protected, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:html/parser.dart' as html;
 import 'package:html/dom.dart' as dom;
@@ -120,6 +120,9 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
     }
   }
 
+  @visibleForTesting
+  Object? handleMessageForTesting(dynamic message) => _messageReceiver(message);
+
   Object? _messageReceiver(dynamic message) {
     try {
       if (message is Map<dynamic, dynamic>) {
@@ -145,7 +148,7 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
           case 'save_data':
             String key = message["key"];
             String dataKey = message["data_key"];
-            if (dataKey == 'setting') {
+            if (dataKey == 'setting' || dataKey == 'settings') {
               throw "setting is not allowed to be saved";
             }
             var data = message["data"];
@@ -155,6 +158,9 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
           case 'delete_data':
             String key = message["key"];
             String dataKey = message["data_key"];
+            if (dataKey == 'setting' || dataKey == 'settings') {
+              throw "setting is not allowed to be deleted";
+            }
             var source = ComicSource.find(key);
             source?.data.remove(dataKey);
             source?.saveData();

@@ -1049,7 +1049,7 @@ class ImportComic {
                   managedByApp: managed,
                 );
           try {
-            LocalManager().add(toStore, id);
+            await LocalManager().add(toStore, id);
           } catch (_) {
             if (committed != null) {
               await committed.rollback();

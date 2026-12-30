@@ -8,6 +8,7 @@ import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/image_provider/image_favorites_provider.dart';
 import 'package:venera/foundation/local.dart';
+import 'package:venera/pages/image_favorites_page/type.dart';
 
 class _LocalOnlyProvider extends ImageFavoritesProvider {
   _LocalOnlyProvider(super.imageFavorite);
@@ -133,4 +134,13 @@ void registerImageFavoriteLocalTests({bool device = false}) {
       },
     );
   }
+
+  test('TimeRange round-trips epoch milliseconds through toString', () {
+    final end = DateTime.fromMillisecondsSinceEpoch(1760000123456);
+    final range = TimeRange(end: end, duration: const Duration(days: 7));
+    final parsed = TimeRange.fromString(range.toString());
+    expect(parsed.end?.millisecondsSinceEpoch, end.millisecondsSinceEpoch);
+    expect(parsed.duration, range.duration);
+    expect(parsed, range);
+  });
 }

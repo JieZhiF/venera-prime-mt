@@ -64,24 +64,62 @@ class ComicSourceParser {
 
   String? _name;
 
-  Future<ComicSource> createAndParse(String js, String fileName) async {
+  static File resolveComicSourceFile(String fileName, {String? baseDir}) {
+    if (fileName.isEmpty ||
+        fileName.trim().isEmpty ||
+        fileName.contains('\x00') ||
+        fileName.contains('/') ||
+        fileName.contains('\\') ||
+        fileName == '.' ||
+        fileName == '..' ||
+        RegExp(r'^[a-zA-Z]:').hasMatch(fileName)) {
+      throw ComicSourceParseException("Invalid file name: $fileName");
+    }
     if (!fileName.endsWith("js")) {
       fileName = "$fileName.js";
     }
-    var file = File(FilePath.join(App.dataPath, "comic_source", fileName));
+    final rootDir = Directory(
+      baseDir ?? FilePath.join(App.dataPath, "comic_source"),
+    );
+    final rootPath = rootDir.existsSync()
+        ? rootDir.resolveSymbolicLinksSync()
+        : rootDir.absolute.path;
+    final sep = Platform.pathSeparator;
+    final normalizedRoot = rootPath.endsWith(sep)
+        ? rootPath.substring(0, rootPath.length - 1)
+        : rootPath;
+    final expectedPrefix = '$normalizedRoot$sep';
+
+    File resolveAndCheck(String name) {
+      final candidate = File(FilePath.join(normalizedRoot, name));
+      final candidatePath = candidate.existsSync()
+          ? candidate.resolveSymbolicLinksSync()
+          : candidate.absolute.path;
+      final parentPath = candidate.parent.existsSync()
+          ? candidate.parent.resolveSymbolicLinksSync()
+          : candidate.parent.absolute.path;
+      if (parentPath != normalizedRoot ||
+          !candidatePath.startsWith(expectedPrefix) ||
+          candidatePath.substring(expectedPrefix.length) != name) {
+        throw ComicSourceParseException("Invalid file name: $name");
+      }
+      return candidate;
+    }
+
+    var file = resolveAndCheck(fileName);
     if (file.existsSync()) {
       int i = 0;
+      final stem = fileName.split('.').first;
       while (file.existsSync()) {
-        file = File(
-          FilePath.join(
-            App.dataPath,
-            "comic_source",
-            "${fileName.split('.').first}($i).js",
-          ),
-        );
+        file = resolveAndCheck("$stem($i).js");
         i++;
       }
     }
+    return file;
+  }
+
+  Future<ComicSource> createAndParse(String js, String fileName) async {
+    final file = resolveComicSourceFile(fileName);
     await file.writeAsString(js);
     try {
       return await parse(js, file.path);

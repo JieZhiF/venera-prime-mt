@@ -14,9 +14,16 @@ class _ReaderImagesState extends State<_ReaderImages> {
 
   late _ReaderState reader;
 
+  late final String _cid;
+  late final String _eid;
+  late final String? _sourceKey;
+
   @override
   void initState() {
     reader = context.reader;
+    _cid = reader.cid;
+    _eid = reader.eid;
+    _sourceKey = reader.type.comicSource?.key;
     context.readerScaffold._gestureDetectorState?.resetChapterScroll();
     reader.isLoading = true;
     super.initState();
@@ -25,7 +32,18 @@ class _ReaderImagesState extends State<_ReaderImages> {
   @override
   void dispose() {
     super.dispose();
-    ImageDownloader.cancelAllLoadingImages();
+    final stillShowingSameChapter =
+        reader.mounted &&
+        reader.cid == _cid &&
+        reader.eid == _eid &&
+        reader.type.comicSource?.key == _sourceKey;
+    if (!stillShowingSameChapter) {
+      ImageDownloader.cancelLoadingImagesForChapter(
+        sourceKey: _sourceKey,
+        cid: _cid,
+        eid: _eid,
+      );
+    }
   }
 
   /// Handle jumping to last page when _jumpToLastPageOnLoad is true
@@ -54,16 +72,24 @@ class _ReaderImagesState extends State<_ReaderImages> {
           reader.chapter,
         );
         if (!mounted) return;
-        setState(() {
-          reader.showPages(reader.trim.apply(images));
-          reader.resolveChapterNavigation();
-          reader.isLoading = false;
-          inProgress = false;
-          _handleJumpToLastPage();
-          Future.microtask(() {
-            reader.updateHistory();
+        if (images.isEmpty) {
+          setState(() {
+            error = 'No pages in this chapter'.tl;
+            reader.isLoading = false;
+            inProgress = false;
           });
-        });
+        } else {
+          setState(() {
+            reader.showPages(reader.trim.apply(images));
+            reader.resolveChapterNavigation();
+            reader.isLoading = false;
+            inProgress = false;
+            _handleJumpToLastPage();
+            Future.microtask(() {
+              reader.updateHistory();
+            });
+          });
+        }
       } catch (e) {
         if (!mounted) return;
         setState(() {
@@ -88,16 +114,24 @@ class _ReaderImagesState extends State<_ReaderImages> {
           });
         } else {
           if (!mounted) return;
-          setState(() {
-            reader.showPages(reader.trim.apply(res.data));
-            reader.resolveChapterNavigation();
-            reader.isLoading = false;
-            inProgress = false;
-            _handleJumpToLastPage();
-            Future.microtask(() {
-              reader.updateHistory();
+          if (res.data.isEmpty) {
+            setState(() {
+              error = 'No pages in this chapter'.tl;
+              reader.isLoading = false;
+              inProgress = false;
             });
-          });
+          } else {
+            setState(() {
+              reader.showPages(reader.trim.apply(res.data));
+              reader.resolveChapterNavigation();
+              reader.isLoading = false;
+              inProgress = false;
+              _handleJumpToLastPage();
+              Future.microtask(() {
+                reader.updateHistory();
+              });
+            });
+          }
         }
       } catch (e) {
         if (!mounted) return;
@@ -116,14 +150,16 @@ class _ReaderImagesState extends State<_ReaderImages> {
     if (reader.isLoading) {
       load();
       return const Center(child: CircularProgressIndicator());
-    } else if (error != null) {
+    } else if (error != null ||
+        reader.images == null ||
+        reader.images!.isEmpty) {
       return GestureDetector(
         onTap: () {
           context.readerScaffold.openOrClose();
         },
         child: SizedBox.expand(
           child: NetworkError(
-            message: error!,
+            message: error ?? 'No pages in this chapter'.tl,
             retry: () {
               setState(() {
                 reader.isLoading = true;
@@ -509,6 +545,12 @@ class _GalleryModeState extends State<_GalleryMode>
                 );
 
                 final pageState = pageStates[index] ??= _GalleryPageEntry();
+
+                if (pageImages.isEmpty) {
+                  return PhotoViewGalleryPageOptions.customChild(
+                    child: const SizedBox(),
+                  );
+                }
 
                 if (reader.imagesPerPage == 1 ||
                     (pageImages.length == 1 && !reader.twoPageSpread)) {
@@ -1000,23 +1042,30 @@ class _GalleryModeState extends State<_GalleryMode>
 
     var (startIndex, endIndex) = range;
     int actualImageCount = endIndex - startIndex;
+    final images = reader.images;
+    if (images == null ||
+        actualImageCount <= 0 ||
+        startIndex < 0 ||
+        startIndex >= images.length) {
+      return null;
+    }
 
     if (actualImageCount == 1) {
-      return reader.images![startIndex];
+      return images[startIndex];
     }
 
     for (var imageState in imageStates) {
       if ((imageState as _ComicImageState).containsPoint(offset)) {
         var imageKey =
             (imageState.widget.image as ReaderImageProvider).imageKey;
-        int index = reader.images!.indexOf(imageKey);
+        int index = images.indexOf(imageKey);
         if (index >= startIndex && index < endIndex) {
           return imageKey;
         }
       }
     }
 
-    return reader.images![startIndex];
+    return images[startIndex];
   }
 }
 
@@ -1894,7 +1943,8 @@ ImageProvider _createImageProvider(int page, BuildContext context) {
 /// The image is cached using the flutter's [precacheImage] method.
 /// The image will be downloaded and decoded into memory.
 void _precacheImage(int page, BuildContext context) {
-  if (page <= 0 || page > context.reader.images!.length) {
+  final images = context.reader.images;
+  if (images == null || page <= 0 || page > images.length) {
     return;
   }
   final provider = _createImageProvider(page, context);
@@ -1908,11 +1958,12 @@ void _precacheImage(int page, BuildContext context) {
 /// [_preDownloadImage] is used to download the image for the given page.
 /// The image is downloaded using the [CacheManager] and saved to the local storage.
 void _preDownloadImage(int page, BuildContext context) {
-  if (page <= 0 || page > context.reader.images!.length) {
+  final images = context.reader.images;
+  if (images == null || page <= 0 || page > images.length) {
     return;
   }
   var reader = context.reader;
-  var imageKey = reader.images![page - 1];
+  var imageKey = images[page - 1];
   if (imageKey.startsWith("file://")) {
     return;
   }

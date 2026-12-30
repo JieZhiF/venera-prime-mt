@@ -60,6 +60,28 @@ abstract final class ArchiveSecurity {
     }
   }
 
+  static int _entryBudget({
+    required int expectedSize,
+    required int maxAllowedTotal,
+    required int alreadyExtracted,
+  }) {
+    final remaining = maxAllowedTotal - alreadyExtracted;
+    if (remaining < 0 || expectedSize > remaining) {
+      throw const FormatException('Archive expands beyond the allowed size');
+    }
+    return expectedSize < remaining ? expectedSize : remaining;
+  }
+
+  static Future<void> _deletePartialFile(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Ignore cleanup failures while surfacing the original archive error.
+    }
+  }
+
   static void _checkExistingPath(String root, String target) {
     var current = target;
     final canonicalRoot = path_utils.canonicalize(root);
@@ -134,6 +156,13 @@ abstract final class ArchiveSecurity {
       stream.position = 0;
       final archive = archive_pkg.ZipDecoder().decodeStream(stream);
       await output.create(recursive: true);
+      final maxAllowedRatioTotal = archiveBytes > 0
+          ? archiveBytes * maxCompressionRatio
+          : maxTotalBytes + (manualBackup && downloadFiles > 0 ? 16 * maxTotalBytes : 0);
+      final seenExtracted = <String>{};
+      var extractedTotal = 0;
+      var extractedNonDownload = 0;
+      var extractedDownload = 0;
       try {
         for (var index = 0; index < archive.length; index++) {
           final entry = archive[index];
@@ -143,6 +172,11 @@ abstract final class ArchiveSecurity {
             );
           }
           final target = safeTarget(root, entry.name);
+          if (!seenExtracted.add(target)) {
+            throw const FormatException(
+              'Archive contains duplicate entry names',
+            );
+          }
           _checkExistingPath(root, target);
           if (entry.isSymbolicLink) {
             throw const FormatException('Archive symlinks are not supported');
@@ -152,42 +186,105 @@ abstract final class ArchiveSecurity {
             continue;
           }
           final expectedSize = verifiedSizes[entry.name] ?? entry.size;
-          Uint8List? content;
-          var extractedByNative = false;
+          final isDownloadEntry =
+              manualBackup && entry.name.startsWith('downloads/');
+          final remainingRatio = maxAllowedRatioTotal - extractedTotal;
+          final remainingCategory = isDownloadEntry
+              ? 16 * maxTotalBytes - extractedDownload
+              : maxTotalBytes - extractedNonDownload;
+          final remaining = remainingRatio < remainingCategory
+              ? remainingRatio
+              : remainingCategory;
+          final maxEntryBytes = _entryBudget(
+            expectedSize: expectedSize,
+            maxAllowedTotal: remaining,
+            alreadyExtracted: 0,
+          );
+          final targetFile = File(target);
+          await targetFile.parent.create(recursive: true);
+          var extracted = false;
+          var actualLength = 0;
+          final outputStream = archive_pkg.OutputFileStream(target);
+          final boundedOutput = _BoundedOutputStream(
+            outputStream,
+            maxEntryBytes,
+          );
           try {
-            content = entry.readBytes();
+            entry.writeContent(boundedOutput, freeMemory: true);
+            await outputStream.close();
+            actualLength = await targetFile.length();
+            if (actualLength > expectedSize || actualLength > maxEntryBytes) {
+              await _deletePartialFile(targetFile);
+              throw const FormatException(
+                'Archive expands beyond the allowed size',
+              );
+            }
+            extracted = actualLength == expectedSize;
+            if (!extracted) {
+              await _deletePartialFile(targetFile);
+            }
+          } on archive_pkg.ArchiveLimitException {
+            await outputStream.close();
+            await _deletePartialFile(targetFile);
+            throw const FormatException(
+              'Archive expands beyond the allowed size',
+            );
+          } on FormatException {
+            await outputStream.close();
+            await _deletePartialFile(targetFile);
+            rethrow;
           } catch (_) {
-            content = null;
+            await outputStream.close();
+            await _deletePartialFile(targetFile);
+            if (boundedOutput.exceeded) {
+              throw const FormatException(
+                'Archive expands beyond the allowed size',
+              );
+            }
+            extracted = false;
           }
           // zip_flutter creates valid archives whose entries may not be readable
           // through archive's lazy FileContent implementation on Android.
-          if (content == null || content.length != expectedSize) {
+          if (!extracted) {
             await zip_flutter.loadLibrary();
             nativeArchive ??= zip_flutter.ZipFile.openRead(input.path);
             // Do not couple two ZIP readers by their entry indexes. Readers
             // may represent directory or duplicate entries differently.
             final nativeEntry = nativeArchive.getEntryByName(entry.name);
-            final targetFile = File(target);
-            await targetFile.parent.create(recursive: true);
-            nativeEntry.writeToFile(target);
-            extractedByNative = true;
-            final actualLength = await targetFile.length();
-            if (actualLength != expectedSize) {
-              throw FormatException(
-                'Archive entry size mismatch: expected $expectedSize, got $actualLength',
+            if (nativeEntry.isDir == true) {
+              throw const FormatException(
+                'Archive local and central entry types differ',
               );
             }
+            final nativeSize = nativeEntry.size as int;
+            if (nativeSize < 0 ||
+                nativeSize > maxSingleFileBytes ||
+                nativeSize != expectedSize ||
+                nativeSize > maxEntryBytes) {
+              throw const FormatException(
+                'Archive expands beyond the allowed size',
+              );
+            }
+            try {
+              nativeEntry.writeToFile(target);
+              actualLength = await targetFile.length();
+              if (actualLength != expectedSize ||
+                  actualLength > maxEntryBytes) {
+                throw FormatException(
+                  'Archive entry size mismatch: expected $expectedSize, got $actualLength',
+                );
+              }
+            } catch (_) {
+              await _deletePartialFile(targetFile);
+              rethrow;
+            }
           }
-          if (extractedByNative) {
-            entry.clear();
-            continue;
+          extractedTotal += actualLength;
+          if (isDownloadEntry) {
+            extractedDownload += actualLength;
+          } else {
+            extractedNonDownload += actualLength;
           }
-          if (content == null || content.length != expectedSize) {
-            throw const FormatException('Archive entry could not be read');
-          }
-          final targetFile = File(target);
-          await targetFile.parent.create(recursive: true);
-          await targetFile.writeAsBytes(content, flush: true);
           entry.clear(); // Release page pixels/bytes before extracting the next file.
         }
       } finally {
@@ -211,7 +308,7 @@ abstract final class ArchiveSecurity {
           throw const FormatException('Archive contains duplicate entry names');
         }
         if (!entry.isDirectory) {
-          if (entry.size > maxSingleFileBytes) {
+          if (entry.size < 0 || entry.size > maxSingleFileBytes) {
             throw const FormatException('Archive entry is too large');
           }
           total += entry.size;
@@ -223,6 +320,13 @@ abstract final class ArchiveSecurity {
         totalBytes: total,
         archiveBytes: archiveBytes,
       );
+      final maxAllowedRatioTotal = archiveBytes > 0
+          ? archiveBytes * maxCompressionRatio
+          : maxTotalBytes;
+      final maxAllowedTotal = maxTotalBytes < maxAllowedRatioTotal
+          ? maxTotalBytes
+          : maxAllowedRatioTotal;
+      var extractedTotal = 0;
       await output.create(recursive: true);
       for (var i = 0; i < archive.numFiles; i++) {
         final entry = archive.getFile(i);
@@ -232,15 +336,27 @@ abstract final class ArchiveSecurity {
           await Directory(target).create(recursive: true);
           continue;
         }
+        final maxEntryBytes = _entryBudget(
+          expectedSize: entry.size,
+          maxAllowedTotal: maxAllowedTotal,
+          alreadyExtracted: extractedTotal,
+        );
         await Directory(path_utils.dirname(target)).create(recursive: true);
-        archive.extractToFile(i, target);
-        if (FileSystemEntity.typeSync(target, followLinks: false) ==
-            FileSystemEntityType.link) {
-          throw const FormatException('Archive symlinks are not supported');
-        }
-        final actualLength = await File(target).length();
-        if (actualLength != entry.size) {
-          throw const FormatException('Archive entry size mismatch');
+        final targetFile = File(target);
+        try {
+          archive.extractToFile(i, target);
+          if (FileSystemEntity.typeSync(target, followLinks: false) ==
+              FileSystemEntityType.link) {
+            throw const FormatException('Archive symlinks are not supported');
+          }
+          final actualLength = await targetFile.length();
+          if (actualLength != entry.size || actualLength > maxEntryBytes) {
+            throw const FormatException('Archive entry size mismatch');
+          }
+          extractedTotal += actualLength;
+        } catch (_) {
+          await _deletePartialFile(targetFile);
+          rethrow;
         }
       }
     } finally {
@@ -272,4 +388,87 @@ abstract final class ArchiveSecurity {
       throw const FormatException('Unsupported archive type');
     }
   }
+}
+
+class _BoundedOutputStream extends archive_pkg.OutputStream {
+  _BoundedOutputStream(this._output, this._maxBytes)
+    : super(byteOrder: _output.byteOrder);
+
+  final archive_pkg.OutputFileStream _output;
+  final int _maxBytes;
+  int _written = 0;
+  bool exceeded = false;
+
+  void _consume(int count) {
+    if (count < 0 || _written > _maxBytes - count) {
+      exceeded = true;
+      throw const FormatException('Archive expands beyond the allowed size');
+    }
+    _written += count;
+  }
+
+  @override
+  int get length => _output.length;
+
+  @override
+  bool get isOpen => _output.isOpen;
+
+  @override
+  void open() => _output.open();
+
+  @override
+  Future<void> close() => _output.close();
+
+  @override
+  void closeSync() => _output.closeSync();
+
+  @override
+  void clear() {
+    _output.clear();
+  }
+
+  @override
+  void flush() => _output.flush();
+
+  @override
+  void reserve(int total) {
+    if (total > _maxBytes) {
+      exceeded = true;
+      throw const FormatException('Archive expands beyond the allowed size');
+    }
+    _output.reserve(total);
+  }
+
+  @override
+  void writeByte(int value) {
+    _consume(1);
+    _output.writeByte(value);
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    _consume(length ?? bytes.length);
+    _output.writeBytes(bytes, length: length);
+  }
+
+  @override
+  void writeRange(Uint8List bytes, int start, int end) {
+    _consume(end - start);
+    _output.writeRange(bytes, start, end);
+  }
+
+  @override
+  void writeStream(archive_pkg.InputStream stream) {
+    _consume(stream.length);
+    _output.writeStream(stream);
+  }
+
+  @override
+  void writeBackReference(int distance, int count) {
+    _consume(count);
+    _output.writeBackReference(distance, count);
+  }
+
+  @override
+  Uint8List subset(int start, [int? end]) => _output.subset(start, end);
 }

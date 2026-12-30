@@ -592,15 +592,17 @@ class ComicTile extends StatelessWidget {
               actions: [
                 Button.filled(
                   onPressed: () {
+                    final gridState = comicTileContext.mounted
+                        ? comicTileContext
+                              .findAncestorStateOfType<_SliverGridComicsState>()
+                        : null;
                     context.pop();
                     for (var word in words) {
                       appdata.settings['blockedWords'].add(word);
                     }
                     appdata.saveData();
-                    context.showMessage(message: 'Blocked'.tl);
-                    comicTileContext
-                        .findAncestorStateOfType<_SliverGridComicsState>()!
-                        .update();
+                    App.rootContext.showMessage(message: 'Blocked'.tl);
+                    gridState?.update();
                   },
                   child: Text('Block'.tl),
                 ),

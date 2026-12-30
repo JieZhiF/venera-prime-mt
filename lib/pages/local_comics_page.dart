@@ -1594,12 +1594,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       await TempCleanup.runWithActiveTask(TempTaskKind.exportComic, () async {
         staging = await Directory(App.cachePath).createTemp('comics-export-');
         final output = await Directory('${staging!.path}/items').create();
+        final usedNames = <String>{};
         var fileName = '';
         for (final comic in comics) {
           if (cancelled) return;
           fileName = FilePath.join(
             output.path,
-            sanitizeFileName(comic.title, maxLength: 100) + ext,
+            deduplicatedExportFileName(
+              title: comic.title,
+              ext: ext,
+              usedNames: usedNames,
+            ),
           );
           await export(comic, fileName);
           current++;
@@ -1627,6 +1632,27 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       controller.close();
     }
   }
+}
+
+@visibleForTesting
+String deduplicatedExportFileName({
+  required String title,
+  required String ext,
+  required Set<String> usedNames,
+}) {
+  final base = sanitizeFileName(title, maxLength: 100);
+  var candidate = '$base$ext';
+  var counter = 2;
+  // Track case-insensitively so exports stay collision-free on Windows/macOS.
+  while (!usedNames.add(candidate.toLowerCase())) {
+    final suffix = ' ($counter)';
+    final trimmedBase = base.length + suffix.length > 100
+        ? sanitizeFileName(title, maxLength: 100 - suffix.length)
+        : base;
+    candidate = '$trimmedBase$suffix$ext';
+    counter++;
+  }
+  return candidate;
 }
 
 typedef ExportComicFunc =

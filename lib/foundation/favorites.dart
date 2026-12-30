@@ -808,14 +808,14 @@ class LocalFavoritesManager with ChangeNotifier {
     return _getAllComicsAsync(folderNames, "${App.dataPath}/local_favorite.db");
   }
 
-  void addTagTo(String folder, String id, String tag) {
+  void addTagTo(String folder, String id, ComicType type, String tag) {
     _db.execute(
       '''
       update ${_favoriteTable(folder)}
       set tags = ? || tags
-      where id == ?
+      where id == ? and type == ?
     ''',
-      ['$tag,', id],
+      ['$tag,', id, type.value],
     );
     notifyListeners();
   }
@@ -1659,15 +1659,15 @@ class LocalFavoritesManager with ChangeNotifier {
     }).toList();
   }
 
-  void editTags(String id, String folder, List<String> tags) {
+  void editTags(String id, String folder, List<String> tags, ComicType type) {
     final table = _favoriteTable(folder);
     _db.execute(
       """
         update $table
         set tags = ?
-        where id == ?;
+        where id == ? and type == ?;
       """,
-      [tags.join(","), id],
+      [tags.join(","), id, type.value],
     );
     notifyListeners();
   }

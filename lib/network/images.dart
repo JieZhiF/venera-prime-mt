@@ -147,6 +147,21 @@ abstract class ImageDownloader {
     _loadingImages.clear();
   }
 
+  /// Cancel in-flight image downloads belonging to a single comic chapter.
+  static void cancelLoadingImagesForChapter({
+    required String? sourceKey,
+    required String cid,
+    required String eid,
+  }) {
+    final suffix = '@$sourceKey@$cid@$eid';
+    final keysToCancel = _loadingImages.keys
+        .where((key) => key.endsWith(suffix))
+        .toList();
+    for (final key in keysToCancel) {
+      _loadingImages.remove(key)?.cancel();
+    }
+  }
+
   /// Invalidate both an in-flight download and its processed disk cache.
   static Future<void> invalidateComicImage(
     String imageKey,

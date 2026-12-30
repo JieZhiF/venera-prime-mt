@@ -87,6 +87,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     WidgetsBinding.instance.addObserver(this);
     _authenticated = appdata.settings['authorizationRequired'] != true;
+    isAuthPageActive = _initializationFailure == null && !_authenticated;
     _tasksVisible.value = false;
     _scheduleStartup();
     _sourceUpdateTimer = Timer.periodic(const Duration(hours: 1), (_) {
@@ -137,6 +138,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    hideContentOverlay?.remove();
+    hideContentOverlay = null;
     setAppLinkNavigationReady(false);
     _sourceUpdateTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -158,19 +161,23 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       return;
     }
     if (state == AppLifecycleState.inactive && hideContentOverlay == null) {
-      _tasksVisible.value = false;
-      hideContentOverlay = OverlayEntry(
-        builder: (context) {
-          return Positioned.fill(
-            child: Container(
-              width: double.infinity,
-              height: double.infinity,
-              color: App.rootContext.colorScheme.surface,
-            ),
-          );
-        },
-      );
-      Overlay.of(App.rootContext).insert(hideContentOverlay!);
+      final rootContext = App.rootNavigatorKey.currentContext;
+      final overlay = rootContext == null ? null : Overlay.maybeOf(rootContext);
+      if (rootContext != null && overlay != null) {
+        _tasksVisible.value = false;
+        hideContentOverlay = OverlayEntry(
+          builder: (context) {
+            return Positioned.fill(
+              child: Container(
+                width: double.infinity,
+                height: double.infinity,
+                color: context.colorScheme.surface,
+              ),
+            );
+          },
+        );
+        overlay.insert(hideContentOverlay!);
+      }
     } else if (hideContentOverlay != null &&
         state == AppLifecycleState.resumed) {
       hideContentOverlay!.remove();
@@ -179,22 +186,25 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.hidden &&
         !isAuthPageActive &&
         !IO.isSelectingFiles) {
-      isAuthPageActive = true;
-      _authenticated = false;
-      setAppLinkNavigationReady(false);
-      _tasksVisible.value = false;
-      App.rootContext.to(
-        () => AuthPage(
-          onSuccessfulAuth: () {
-            App.rootContext.pop();
-            isAuthPageActive = false;
-            _authenticated = true;
-            setAppLinkNavigationReady(_startupCompleted);
-            _tasksVisible.value = _startupCompleted;
-            _scheduleStartup();
-          },
-        ),
-      );
+      final rootContext = App.rootNavigatorKey.currentContext;
+      if (rootContext != null) {
+        isAuthPageActive = true;
+        _authenticated = false;
+        setAppLinkNavigationReady(false);
+        _tasksVisible.value = false;
+        rootContext.to(
+          () => AuthPage(
+            onSuccessfulAuth: () {
+              App.rootNavigatorKey.currentContext?.pop();
+              isAuthPageActive = false;
+              _authenticated = true;
+              setAppLinkNavigationReady(_startupCompleted);
+              _tasksVisible.value = _startupCompleted;
+              _scheduleStartup();
+            },
+          ),
+        );
+      }
     }
     super.didChangeAppLifecycleState(state);
   }
@@ -260,6 +270,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           setState(() => _initializationFailure = failure);
           if (failure == null) {
             _authenticated = appdata.settings['authorizationRequired'] != true;
+            isAuthPageActive = !_authenticated;
             _tasksVisible.value = _authenticated && _startupCompleted;
             _scheduleStartup();
           }
@@ -268,6 +279,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     } else if (appdata.settings['authorizationRequired']) {
       home = AuthPage(
         onSuccessfulAuth: () {
+          isAuthPageActive = false;
           _authenticated = true;
           _tasksVisible.value = _startupCompleted;
           App.rootContext.toReplacement(() => const MainPage());

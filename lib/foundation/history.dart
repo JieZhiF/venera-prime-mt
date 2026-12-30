@@ -275,10 +275,23 @@ class HistoryManager with ChangeNotifier {
       try {
         _db.dispose();
       } catch (_) {}
-      final backup = File(
-        '$dbPath.corrupt.${DateTime.now().millisecondsSinceEpoch}',
-      );
-      File(dbPath).renameSync(backup.path);
+      final backupPath =
+          '$dbPath.corrupt.${DateTime.now().millisecondsSinceEpoch}';
+      if (File(dbPath).existsSync()) {
+        File(dbPath).renameSync(backupPath);
+      }
+      for (final suffix in ['-wal', '-shm']) {
+        final sidecar = File('$dbPath$suffix');
+        if (sidecar.existsSync()) {
+          try {
+            sidecar.renameSync('$backupPath$suffix');
+          } catch (_) {
+            try {
+              sidecar.deleteSync();
+            } catch (_) {}
+          }
+        }
+      }
       _db = sqlite3.open(dbPath);
       _configureDb(_db);
       _db.execute("""

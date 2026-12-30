@@ -683,7 +683,7 @@ class _BodyState extends State<_Body> {
   void edit(ComicSource source) async {
     if (App.isDesktop) {
       try {
-        await Process.run("code", [source.filePath], runInShell: true);
+        await _openInCodeEditor(source.filePath);
         await showDialog(
           context: App.rootContext,
           builder: (context) => AlertDialog(
@@ -1433,18 +1433,31 @@ class _EditFilePage extends StatefulWidget {
 }
 
 class __EditFilePageState extends State<_EditFilePage> {
+  var _initialContent = '';
   var current = '';
+  var _fileExisted = false;
+  var _dirty = false;
 
   @override
   void initState() {
     super.initState();
-    current = File(widget.path).readAsStringSync();
+    final file = File(widget.path);
+    _fileExisted = file.existsSync();
+    if (_fileExisted) {
+      _initialContent = file.readAsStringSync();
+      current = _initialContent;
+    }
   }
 
   @override
   void dispose() {
-    File(widget.path).writeAsStringSync(current);
-    widget.onExit();
+    if (_dirty && current != _initialContent) {
+      final file = File(widget.path);
+      if (!_fileExisted || file.existsSync()) {
+        file.writeAsStringSync(current);
+        widget.onExit();
+      }
+    }
     super.dispose();
   }
 
@@ -1458,7 +1471,10 @@ class __EditFilePageState extends State<_EditFilePage> {
           Expanded(
             child: CodeEditor(
               initialValue: current,
-              onChanged: (value) => current = value,
+              onChanged: (value) {
+                current = value;
+                _dirty = value != _initialContent;
+              },
             ),
           ),
         ],
@@ -2133,36 +2149,59 @@ class _LoginPageState extends State<_LoginPage> {
   }
 
   void loginWithWebview() async {
-    var url = widget.config.loginWebsite!;
+    final loginWebsite = widget.config.loginWebsite!;
+    var url = loginWebsite;
     var title = '';
     bool success = false;
+    bool checking = false;
 
     void validate(InAppWebViewController c) async {
+      if (success || checking) return;
       if (widget.config.checkLoginStatus != null &&
           widget.config.checkLoginStatus!(url, title)) {
-        var cookies = (await c.getCookies(url)) ?? [];
-        var localStorageItems = await c.webStorage.localStorage.getItems();
-        var mappedLocalStorage = <String, dynamic>{};
-        for (var item in localStorageItems) {
-          if (item.key != null) {
-            mappedLocalStorage[item.key!] = item.value;
-          }
+        if (!isLoginWebsiteMatch(loginWebsite, url)) {
+          Log.warning(
+            "ComicSourcePage",
+            "Ignoring login capture from unexpected origin: ${MyLogInterceptor.safeUrl(url)}",
+          );
+          return;
         }
-        widget.source.data['_localStorage'] = mappedLocalStorage;
-        await widget.source.saveData();
-        SingleInstanceCookieJar.instance?.saveFromResponse(
-          Uri.parse(url),
-          cookies,
-        );
-        success = true;
-        widget.config.onLoginWithWebviewSuccess?.call();
-        App.mainNavigatorKey?.currentContext?.pop();
+        checking = true;
+        try {
+          final captureUrl = url;
+          var cookies = (await c.getCookies(captureUrl)) ?? [];
+          var localStorageItems = await c.webStorage.localStorage.getItems();
+          var mappedLocalStorage = <String, dynamic>{};
+          for (var item in localStorageItems) {
+            if (item.key != null) {
+              mappedLocalStorage[item.key!] = item.value;
+            }
+          }
+          if (!isLoginWebsiteMatch(loginWebsite, url)) {
+            Log.warning(
+              "ComicSourcePage",
+              "Aborting login capture after origin change: ${MyLogInterceptor.safeUrl(url)}",
+            );
+            return;
+          }
+          widget.source.data['_localStorage'] = mappedLocalStorage;
+          await widget.source.saveData();
+          SingleInstanceCookieJar.instance?.saveFromResponse(
+            Uri.parse(captureUrl),
+            cookies,
+          );
+          success = true;
+          widget.config.onLoginWithWebviewSuccess?.call();
+          App.mainNavigatorKey?.currentContext?.pop();
+        } finally {
+          checking = false;
+        }
       }
     }
 
     await context.to(
       () => AppWebview(
-        initialUrl: widget.config.loginWebsite!,
+        initialUrl: loginWebsite,
         onNavigation: (u, c) {
           url = u;
           validate(c);
@@ -2177,63 +2216,91 @@ class _LoginPageState extends State<_LoginPage> {
     if (success) {
       widget.source.data['account'] = 'ok';
       widget.source.saveData();
-      context.pop();
+      if (mounted) context.pop();
     }
   }
 
   // for linux
   void loginWithWebview2() async {
     if (!await DesktopWebview.isAvailable()) {
-      context.showMessage(message: "Webview is not available".tl);
+      if (mounted) {
+        context.showMessage(message: "Webview is not available".tl);
+      }
+      return;
     }
 
-    var url = widget.config.loginWebsite!;
+    final loginWebsite = widget.config.loginWebsite!;
+    var url = loginWebsite;
     var title = '';
     bool success = false;
+    bool checking = false;
+    bool closed = false;
 
     void onClose() {
+      if (closed) return;
+      closed = true;
       if (success) {
         widget.source.data['account'] = 'ok';
         widget.source.saveData();
-        context.pop();
+        if (mounted) context.pop();
       }
     }
 
     void validate(DesktopWebview webview) async {
+      if (success || checking || closed) return;
       if (widget.config.checkLoginStatus != null &&
           widget.config.checkLoginStatus!(url, title)) {
-        var cookiesMap = await webview.getCookies(url);
-        var cookies = <io.Cookie>[];
-        cookiesMap.forEach((key, value) {
-          cookies.add(io.Cookie(key, value));
-        });
-        SingleInstanceCookieJar.instance?.saveFromResponse(
-          Uri.parse(url),
-          cookies,
-        );
-        var localStorageJson = await webview.evaluateJavascript(
-          "JSON.stringify(window.localStorage);",
-        );
-        var localStorage = <String, dynamic>{};
-        try {
-          var decoded = jsonDecode(localStorageJson ?? '');
-          if (decoded is Map<String, dynamic>) {
-            localStorage = decoded;
-          }
-        } catch (e) {
-          Log.error("ComicSourcePage", "Failed to parse localStorage JSON\n$e");
+        if (!isLoginWebsiteMatch(loginWebsite, url)) {
+          Log.warning(
+            "ComicSourcePage",
+            "Ignoring login capture from unexpected origin: ${MyLogInterceptor.safeUrl(url)}",
+          );
+          return;
         }
-        widget.source.data['_localStorage'] = localStorage;
-        await widget.source.saveData();
-        success = true;
-        widget.config.onLoginWithWebviewSuccess?.call();
-        webview.close();
-        onClose();
+        checking = true;
+        try {
+          final captureUrl = url;
+          var cookiesMap = await webview.getCookies(captureUrl);
+          var cookies = <io.Cookie>[];
+          cookiesMap.forEach((key, value) {
+            cookies.add(io.Cookie(key, value));
+          });
+          var localStorageJson = await webview.evaluateJavascript(
+            "JSON.stringify(window.localStorage);",
+          );
+          if (!isLoginWebsiteMatch(loginWebsite, url) || closed) {
+            return;
+          }
+          SingleInstanceCookieJar.instance?.saveFromResponse(
+            Uri.parse(captureUrl),
+            cookies,
+          );
+          var localStorage = <String, dynamic>{};
+          try {
+            var decoded = jsonDecode(localStorageJson ?? '');
+            if (decoded is Map<String, dynamic>) {
+              localStorage = decoded;
+            }
+          } catch (e) {
+            Log.error(
+              "ComicSourcePage",
+              "Failed to parse localStorage JSON\n$e",
+            );
+          }
+          widget.source.data['_localStorage'] = localStorage;
+          await widget.source.saveData();
+          success = true;
+          widget.config.onLoginWithWebviewSuccess?.call();
+          webview.close();
+          onClose();
+        } finally {
+          checking = false;
+        }
       }
     }
 
     var webview = DesktopWebview(
-      initialUrl: widget.config.loginWebsite!,
+      initialUrl: loginWebsite,
       onTitleChange: (t, webview) {
         title = t;
         validate(webview);
@@ -2247,4 +2314,122 @@ class _LoginPageState extends State<_LoginPage> {
 
     webview.open();
   }
+}
+
+const _multiLabelPublicSuffixes = {
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'edu.cn',
+  'com.tw',
+  'net.tw',
+  'org.tw',
+  'com.hk',
+  'org.hk',
+  'edu.hk',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'ac.jp',
+  'go.jp',
+  'co.kr',
+  'or.kr',
+  'com.au',
+  'net.au',
+  'org.au',
+  'com.br',
+  'com.sg',
+  'co.nz',
+  'github.io',
+  'gitlab.io',
+  'pages.dev',
+  'vercel.app',
+  'netlify.app',
+  'herokuapp.com',
+  'cloudfront.net',
+};
+
+String? _registrableHost(String host) {
+  final labels = host.split('.');
+  if (labels.length < 2 || labels.any((l) => l.isEmpty)) return null;
+  final lastTwo = '${labels[labels.length - 2]}.${labels.last}';
+  if (_multiLabelPublicSuffixes.contains(lastTwo)) {
+    if (labels.length < 3) return null;
+    return labels.sublist(labels.length - 3).join('.');
+  }
+  return lastTwo;
+}
+
+@visibleForTesting
+bool isLoginWebsiteMatch(String loginWebsite, String currentUrl) {
+  final expected = Uri.tryParse(loginWebsite.trim());
+  final current = Uri.tryParse(currentUrl.trim());
+  if (expected == null || current == null) return false;
+  final expectedScheme = expected.scheme.toLowerCase();
+  final currentScheme = current.scheme.toLowerCase();
+  if ((expectedScheme != 'http' && expectedScheme != 'https') ||
+      (currentScheme != 'http' && currentScheme != 'https')) {
+    return false;
+  }
+  if (expectedScheme == 'https' && currentScheme != 'https') return false;
+  if (expectedScheme == currentScheme && expected.port != current.port) {
+    return false;
+  }
+  if (expectedScheme == 'http' &&
+      currentScheme == 'https' &&
+      !(expected.port == 80 && current.port == 443) &&
+      expected.port != current.port) {
+    return false;
+  }
+  final expectedHost = expected.host.toLowerCase();
+  final currentHost = current.host.toLowerCase();
+  if (expectedHost.isEmpty || currentHost.isEmpty) return false;
+  if (currentHost == expectedHost) return true;
+  if (io.InternetAddress.tryParse(expectedHost) != null ||
+      io.InternetAddress.tryParse(currentHost) != null) {
+    return false;
+  }
+  if (currentHost.endsWith('.$expectedHost')) return true;
+  final baseHost = _registrableHost(expectedHost);
+  return baseHost != null &&
+      (currentHost == baseHost || currentHost.endsWith('.$baseHost'));
+}
+
+Future<io.ProcessResult> _openInCodeEditor(String filePath) async {
+  if (!App.isWindows) {
+    return io.Process.run('code', [filePath], runInShell: false);
+  }
+  final resolved = await io.Process.run(
+    'where.exe',
+    ['code.cmd'],
+    runInShell: false,
+  );
+  if (resolved.exitCode == 0) {
+    for (final line in const LineSplitter().convert(
+      resolved.stdout.toString(),
+    )) {
+      final candidate = line.trim();
+      if (candidate.isEmpty) continue;
+      final exe = FilePath.join(
+        io.File(candidate).parent.parent.path,
+        'Code.exe',
+      );
+      if (io.File(exe).existsSync()) {
+        return io.Process.run(exe, [filePath], runInShell: false);
+      }
+    }
+  }
+  if (RegExp(r'[&|<>^%!"\r\n()]').hasMatch(filePath)) {
+    throw io.ProcessException(
+      'code',
+      [filePath],
+      'Unsafe path for shell launch',
+    );
+  }
+  return io.Process.run('code.cmd', [filePath], runInShell: true);
 }

@@ -103,19 +103,17 @@ void passCloudflare(CloudflareException e, void Function() onFinished) async {
   var uri = Uri.parse(url);
 
   void saveCookies(Map<String, String> cookies) {
-    var domain = uri.host;
-    var splits = domain.split('.');
-    if (splits.length > 1) {
-      domain = ".${splits[splits.length - 2]}.${splits[splits.length - 1]}";
-    }
-    SingleInstanceCookieJar.instance!.saveFromResponse(
+    // DesktopWebview only exposes name/value pairs without domain or flags,
+    // so save them as host-only cookies bound to the current URI host.
+    SingleInstanceCookieJar.instance?.saveFromResponse(
       uri,
-      List<io.Cookie>.generate(cookies.length, (index) {
-        var cookie = io.Cookie(
-            cookies.keys.elementAt(index), cookies.values.elementAt(index));
-        cookie.domain = domain;
-        return cookie;
-      }),
+      cookies.entries
+          .map(
+            (entry) => io.Cookie(entry.key, entry.value)
+              ..path = '/'
+              ..secure = uri.scheme == 'https',
+          )
+          .toList(),
     );
   }
 

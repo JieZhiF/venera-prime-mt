@@ -420,6 +420,7 @@ abstract class CBZ {
     } else {
       chapters = [];
       var allImages = <String>[];
+      var imageOffset = 0;
       for (var c in comic.downloadedChapters) {
         var chapterName = comic.chapters![c];
         var images = await LocalManager().getImages(
@@ -430,10 +431,11 @@ abstract class CBZ {
         allImages.addAll(images);
         var chapter = ComicChapter(
           title: chapterName!,
-          start: chapters.length + 1,
-          end: chapters.length + images.length,
+          start: imageOffset + 1,
+          end: imageOffset + images.length,
         );
         chapters.add(chapter);
+        imageOffset += images.length;
       }
       int i = 1;
       for (var image in allImages) {

@@ -70,4 +70,34 @@ void main() {
     );
     await directory.delete(recursive: true);
   });
+
+  test(
+    'aborts extraction and removes partial file when ZIP header size is spoofed',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('venera-spoof-');
+      try {
+        final archive = Archive()
+          ..addFile(ArchiveFile.bytes('page.bin', List<int>.filled(4096, 65)));
+        final bytes = Uint8List.fromList(
+          ZipEncoder().encodeBytes(archive, level: 9),
+        );
+        final view = ByteData.sublistView(bytes);
+        final eocd = bytes.length - 22;
+        final central = view.getUint32(eocd + 16, Endian.little);
+        // Spoof uncompressed size to 8 bytes in both local and central headers.
+        view.setUint32(22, 8, Endian.little);
+        view.setUint32(central + 24, 8, Endian.little);
+        final input = File('${directory.path}/spoofed.zip')
+          ..writeAsBytesSync(bytes);
+        final output = Directory('${directory.path}/out');
+        await expectLater(
+          ArchiveSecurity.extractZip(input, output),
+          throwsA(isA<FormatException>()),
+        );
+        expect(File('${output.path}/page.bin').existsSync(), isFalse);
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
 }

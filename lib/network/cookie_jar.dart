@@ -40,15 +40,69 @@ class CookieJarSql {
     }
   }
 
+  static const _multiLabelPublicSuffixes = <String>{
+    'co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'net.uk', 'me.uk', 'ltd.uk', 'plc.uk',
+    'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
+    'bj.cn', 'sh.cn', 'gd.cn', 'hk.cn', 'mo.cn', 'tw.cn',
+    'co.jp', 'ne.jp', 'or.jp', 'go.jp', 'ac.jp', 'ad.jp', 'ed.jp', 'gr.jp', 'lg.jp',
+    'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au', 'id.au',
+    'co.nz', 'net.nz', 'org.nz', 'govt.nz', 'ac.nz',
+    'com.br', 'net.br', 'org.br', 'gov.br', 'edu.br',
+    'co.in', 'net.in', 'org.in', 'gov.in', 'ac.in',
+    'co.kr', 'ne.kr', 'or.kr', 'go.kr', 'ac.kr', 're.kr',
+    'com.tw', 'net.tw', 'org.tw', 'gov.tw', 'edu.tw', 'idv.tw',
+    'com.hk', 'net.hk', 'org.hk', 'gov.hk', 'edu.hk', 'idv.hk',
+    'com.sg', 'net.sg', 'org.sg', 'gov.sg', 'edu.sg',
+    'com.ru', 'net.ru', 'org.ru',
+    'co.za', 'org.za', 'gov.za', 'ac.za',
+    'com.mx', 'net.mx', 'org.mx', 'gob.mx', 'edu.mx',
+    'com.ar', 'net.ar', 'org.ar', 'gob.ar', 'edu.ar',
+    'com.tr', 'net.tr', 'org.tr', 'gov.tr', 'edu.tr',
+    'co.il', 'org.il', 'ac.il', 'gov.il',
+    'co.id', 'or.id', 'ac.id', 'go.id', 'web.id',
+    'co.th', 'or.th', 'ac.th', 'go.th', 'in.th',
+    'com.vn', 'net.vn', 'org.vn', 'gov.vn', 'edu.vn',
+    'com.ph', 'net.ph', 'org.ph', 'gov.ph',
+    'com.my', 'net.my', 'org.my', 'gov.my', 'edu.my',
+    'com.pl', 'net.pl', 'org.pl', 'gov.pl',
+    'com.es', 'org.es', 'gob.es', 'edu.es',
+    'eu.org',
+    'github.io', 'gitlab.io', 'pages.dev', 'workers.dev', 'web.app',
+    'firebaseapp.com', 'appspot.com', 'herokuapp.com', 'vercel.app',
+    'netlify.app', 'cloudfront.net', 'amazonaws.com', 'azurewebsites.net',
+    'myshopify.com', 'blogspot.com', 'wordpress.com', 'tumblr.com',
+    'fastly.net', 'fly.dev', 'onrender.com', 'railway.app', 'itch.io',
+    'glitch.me', 'codepen.io', 'repl.co', 'notion.site',
+  };
+
+  static bool isValidCookieDomain(String domain) {
+    final normalized = domain.replaceFirst(RegExp(r'^\.'), '').toLowerCase();
+    if (normalized.isEmpty ||
+        normalized.endsWith('.') ||
+        normalized.contains('..') ||
+        !normalized.contains('.')) {
+      return false;
+    }
+    final ipCandidate = normalized.replaceAll(RegExp(r'^\[|\]$'), '');
+    if (InternetAddress.tryParse(ipCandidate) != null) {
+      return false;
+    }
+    if (_multiLabelPublicSuffixes.contains(normalized)) {
+      return false;
+    }
+    return true;
+  }
+
   void saveFromResponse(Uri uri, List<Cookie> cookies) {
+    final host = uri.host.toLowerCase();
     for (var cookie in cookies) {
       final hasDomain = cookie.domain != null && cookie.domain!.isNotEmpty;
       final domainName = hasDomain
           ? cookie.domain!.replaceFirst(RegExp(r'^\.'), '').toLowerCase()
-          : uri.host.toLowerCase();
+          : host;
       if (hasDomain &&
-          domainName != uri.host.toLowerCase() &&
-          !uri.host.toLowerCase().endsWith('.$domainName')) {
+          (!isValidCookieDomain(domainName) ||
+              (domainName != host && !host.endsWith('.$domainName')))) {
         continue;
       }
       final domain = hasDomain ? '.$domainName' : domainName;

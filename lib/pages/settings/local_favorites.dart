@@ -158,6 +158,35 @@ class _LocalFavoritesSettingsState extends State<LocalFavoritesSettings> {
           title: "Delete all unavailable local favorite items".tl,
           callback: () async {
             if (_isRemovingInvalid) return;
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text("Delete all unavailable local favorite items".tl),
+                content: Text(
+                  "This will remove local favorite items whose comic sources are unavailable. This cannot be undone."
+                      .tl,
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: Text("Cancel".tl),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor:
+                          Theme.of(dialogContext).colorScheme.error,
+                      foregroundColor:
+                          Theme.of(dialogContext).colorScheme.onError,
+                    ),
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: Text("Delete".tl),
+                  ),
+                ],
+              ),
+            );
+            if (confirmed != true || !context.mounted || _isRemovingInvalid) {
+              return;
+            }
             final sourceManager = ComicSourceManager();
             _isRemovingInvalid = true;
             final initialMessage =

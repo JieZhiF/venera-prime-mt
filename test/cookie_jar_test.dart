@@ -54,4 +54,85 @@ void main() {
     jar.dispose();
     await directory.delete(recursive: true);
   });
+
+  test('rejects public suffix, single-label, and IP cookie domains', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'venera-cookie-domain-',
+    );
+    final jar = CookieJarSql('${directory.path}/cookies.db');
+
+    expect(CookieJarSql.isValidCookieDomain('example.com'), isTrue);
+    expect(CookieJarSql.isValidCookieDomain('.example.co.uk'), isTrue);
+    expect(CookieJarSql.isValidCookieDomain('foo.github.io'), isTrue);
+
+    for (final invalid in [
+      '',
+      'com',
+      'uk',
+      'localhost',
+      'co.uk',
+      '.co.uk',
+      'com.cn',
+      'github.io',
+      '.github.io',
+      'example..com',
+      'example.com.',
+      '127.0.0.1',
+      '::1',
+      '[::1]',
+    ]) {
+      expect(
+        CookieJarSql.isValidCookieDomain(invalid),
+        isFalse,
+        reason: 'expected $invalid to be rejected',
+      );
+    }
+
+    jar.saveFromResponse(Uri.parse('https://evil.co.uk/'), [
+      Cookie('super_uk', '1')..domain = '.co.uk',
+      Cookie('valid_uk', '1')..domain = '.evil.co.uk',
+    ]);
+    jar.saveFromResponse(Uri.parse('https://evil.github.io/'), [
+      Cookie('super_gh', '1')..domain = 'github.io',
+      Cookie('valid_gh', '1')..domain = 'evil.github.io',
+    ]);
+    jar.saveFromResponse(Uri.parse('https://127.0.0.1/'), [
+      Cookie('ip_domain', '1')..domain = '127.0.0.1',
+      Cookie('ip_host_only', '1'),
+    ]);
+
+    expect(
+      jar
+          .loadForRequest(Uri.parse('https://victim.co.uk/'))
+          .map((c) => c.name),
+      isNot(contains('super_uk')),
+    );
+    expect(
+      jar
+          .loadForRequest(Uri.parse('https://evil.co.uk/'))
+          .map((c) => c.name),
+      contains('valid_uk'),
+    );
+    expect(
+      jar
+          .loadForRequest(Uri.parse('https://victim.github.io/'))
+          .map((c) => c.name),
+      isNot(contains('super_gh')),
+    );
+    expect(
+      jar
+          .loadForRequest(Uri.parse('https://evil.github.io/'))
+          .map((c) => c.name),
+      contains('valid_gh'),
+    );
+    final ipCookies = jar
+        .loadForRequest(Uri.parse('https://127.0.0.1/'))
+        .map((c) => c.name)
+        .toList();
+    expect(ipCookies, isNot(contains('ip_domain')));
+    expect(ipCookies, contains('ip_host_only'));
+
+    jar.dispose();
+    await directory.delete(recursive: true);
+  });
 }

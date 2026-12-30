@@ -201,6 +201,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       b,
                     );
                   });
+                  appdata.saveData();
                 },
               ).toSliver(),
               if (isEnabledSpecificSettings)
@@ -210,6 +211,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       setState(() {
                         appdata.settings.resetComicReaderSettings(key);
                       });
+                      appdata.saveData();
                     },
                     child: Text(
                       "Clear specific reader settings for this comic".tl,

@@ -232,21 +232,28 @@ Future<void> _updateFolderBase(
 
     // Producer
     () async {
-      var c = 0;
-      for (var comic in comicsToUpdate) {
-        if (shouldCancel()) break;
-        await channel.push(comic);
-        c++;
-        // Throttle
-        if (c % 5 == 0) {
-          var delay = c % 100 + 1;
-          if (delay > 10) {
-            delay = 10;
+      try {
+        var c = 0;
+        for (var comic in comicsToUpdate) {
+          if (shouldCancel()) break;
+          await channel.push(comic);
+          c++;
+          // Throttle
+          if (c % 5 == 0) {
+            var delay = c % 100 + 1;
+            if (delay > 10) {
+              delay = 10;
+            }
+            final remaining = delay * 10;
+            for (var i = 0; i < remaining; i++) {
+              if (shouldCancel()) break;
+              await Future.delayed(const Duration(milliseconds: 100));
+            }
           }
-          await Future.delayed(Duration(seconds: delay));
         }
+      } finally {
+        channel.close();
       }
-      channel.close();
     }();
 
     // A rate-limited source is paused for the rest of this batch. Other
@@ -261,7 +268,9 @@ Future<void> _updateFolderBase(
           if (comic == null) {
             break;
           }
-          if (shouldCancel()) break;
+          // Drain the bounded queue when cancelled so the producer cannot stay
+          // blocked in push() after all workers stop making requests.
+          if (shouldCancel()) continue;
           final sourceKey = comic.type.sourceKey;
           final rateLimitError = rateLimitedSources[sourceKey];
           final ComicUpdateResult result;
