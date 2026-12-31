@@ -230,6 +230,9 @@ class ComicSourceManager with ChangeNotifier, Init {
 
   Future reload({bool sync = false}) async {
     await JsEngine().ensureInit();
+    for (final source in _sources) {
+      disposeComicSourceRuntime(source);
+    }
     _sources.clear();
     JsEngine().runCode("ComicSource.sources = {};");
     await doInit();
@@ -260,7 +263,11 @@ class ComicSourceManager with ChangeNotifier, Init {
   }
 
   void remove(String key) {
+    final removed = _sources.where((element) => element.key == key).toList();
     _sources.removeWhere((element) => element.key == key);
+    for (final source in removed) {
+      disposeComicSourceRuntime(source);
+    }
     _updateUrls.remove(key);
     ComicSourceLibraryManager.clearProvenance(key);
     notifyListeners();
@@ -322,7 +329,11 @@ class ComicSourceManager with ChangeNotifier, Init {
     if (index < 0) {
       _sources.add(source);
     } else {
+      final previous = _sources[index];
       _sources[index] = source;
+      if (!identical(previous, source)) {
+        disposeComicSourceRuntime(previous);
+      }
     }
     notifyListeners();
     DataSync.instance?.onDataChanged();
@@ -398,6 +409,7 @@ class ComicSource {
   /// Identifier of this source.
   final String key;
 
+  /// Same persisted mapping as [ComicType.fromKey].
   int get intKey {
     return key.hashCode;
   }
@@ -595,10 +607,7 @@ class ComicSource {
     final rawAccount = data['account'];
     final hasLegacyCreds = SecureCredentialStore.isCredentialList(rawAccount);
     final List<String>? creds = hasLegacyCreds
-        ? <String>[
-            (rawAccount as List)[0] as String,
-            rawAccount[1] as String,
-          ]
+        ? <String>[(rawAccount as List)[0] as String, rawAccount[1] as String]
         : null;
     final clearedAccount =
         data.containsKey('account') && data['account'] == null;
@@ -687,20 +696,28 @@ class ComicSource {
 
   Map<String, Map<String, dynamic>>? getSettingsDynamic() {
     try {
-      var value = JsEngine().runCode("ComicSource.sources.$key.settings");
-      if (value is Map) {
-        final newMap = mergeDynamicSettings(settings, value);
-        for (var setting in newMap.values) {
-          for (var entry in setting.entries) {
-            var v = entry.value;
-            if (v is JSInvokable) {
-              setting[entry.key] = JSAutoFreeFunction(v);
+      final engine = comicSourceJsEngine(this);
+      if (engine == null || !engine.isRunning) {
+        return settings;
+      }
+      var value = engine.runCode("ComicSource.sources.$key.settings");
+      try {
+        if (value is Map) {
+          final newMap = mergeDynamicSettings(settings, value);
+          for (var setting in newMap.values) {
+            for (var entry in setting.entries) {
+              var v = entry.value;
+              if (v is JSInvokable) {
+                setting[entry.key] = JSAutoFreeFunction(v);
+              }
             }
           }
+          return newMap;
         }
-        return newMap;
+        return null;
+      } finally {
+        JSRef.freeRecursive(value);
       }
-      return null;
     } catch (e) {
       Log.error("ComicSource", "Failed to get dynamic settings: $e");
       return settings;
@@ -742,6 +759,23 @@ class ComicSource {
     this.starRatingFunc,
     this.archiveDownloader,
   );
+}
+
+final Expando<JsEngine> _comicSourceJsEngines = Expando<JsEngine>(
+  'comic-source-js-engine',
+);
+
+JsEngine? comicSourceJsEngine(ComicSource source) =>
+    _comicSourceJsEngines[source];
+
+void attachComicSourceJsEngine(ComicSource source, JsEngine engine) {
+  _comicSourceJsEngines[source] = engine;
+}
+
+void disposeComicSourceRuntime(ComicSource source) {
+  final engine = _comicSourceJsEngines[source];
+  _comicSourceJsEngines[source] = null;
+  engine?.dispose();
 }
 
 class AccountConfig {
@@ -840,19 +874,17 @@ enum ExplorePageType {
   override,
 }
 
-typedef SearchFunction =
-    Future<Res<List<Comic>>> Function(
-      String keyword,
-      int page,
-      List<String> searchOption,
-    );
+typedef SearchFunction = Future<Res<List<Comic>>> Function(
+  String keyword,
+  int page,
+  List<String> searchOption,
+);
 
-typedef SearchNextFunction =
-    Future<Res<List<Comic>>> Function(
-      String keyword,
-      String? next,
-      List<String> searchOption,
-    );
+typedef SearchNextFunction = Future<Res<List<Comic>>> Function(
+  String keyword,
+  String? next,
+  List<String> searchOption,
+);
 
 class SearchPageData {
   /// If this is not null, the default value of search options will be first element.
@@ -879,13 +911,12 @@ class SearchOptions {
   String get defaultValue => defaultVal ?? options.keys.firstOrNull ?? "";
 }
 
-typedef CategoryComicsLoader =
-    Future<Res<List<Comic>>> Function(
-      String category,
-      String? param,
-      List<String> options,
-      int page,
-    );
+typedef CategoryComicsLoader = Future<Res<List<Comic>>> Function(
+  String category,
+  String? param,
+  List<String> options,
+  int page,
+);
 
 typedef CategoryOptionsLoader =
     Future<Res<List<CategoryComicsOptions>>> Function(

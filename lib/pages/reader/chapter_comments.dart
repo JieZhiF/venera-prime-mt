@@ -1,18 +1,5 @@
 part of 'reader.dart';
 
-bool _shouldBlockComment(Comment comment) {
-  var blockedWords = appdata.settings["blockedCommentWords"] as List;
-  if (blockedWords.isEmpty) return false;
-  
-  var content = comment.content.toLowerCase();
-  for (var word in blockedWords) {
-    if (content.contains(word.toString().toLowerCase())) {
-      return true;
-    }
-  }
-  return false;
-}
-
 class ChapterCommentsPage extends StatefulWidget {
   const ChapterCommentsPage({
     super.key,
@@ -65,7 +52,9 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
         _loading = false;
       });
     } else {
-      var filteredComments = res.data.where((c) => !_shouldBlockComment(c)).toList();
+      var filteredComments = res.data
+          .where((c) => !shouldBlockComment(c))
+          .toList();
       setState(() {
         _comments = filteredComments;
         _loading = false;
@@ -88,8 +77,9 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
       if (res.error) {
         context.showMessage(message: res.errorMessage ?? "Unknown Error".tl);
       } else {
-        var filteredComments =
-            res.data.where((c) => !_shouldBlockComment(c)).toList();
+        var filteredComments = res.data
+            .where((c) => !shouldBlockComment(c))
+            .toList();
         setState(() {
           _comments!.addAll(filteredComments);
           _page++;
@@ -391,9 +381,7 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
           if (widget.comment.score != null &&
               widget.source.likeCommentFunc != null)
             buildLike(),
-          // Only show reply button if comment has both id and replyCount
-          if (widget.comment.replyCount != null && widget.comment.id != null) 
-            buildReply(),
+          if (canReplyToComment(widget.comment)) buildReply(),
         ],
       ),
     ).paddingTop(8);
@@ -413,7 +401,8 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
         borderRadius: BorderRadius.circular(16),
         onTap: () {
           // Get the parent page's widget to access comicTitle and chapterTitle
-          var parentState = context.findAncestorStateOfType<_ChapterCommentsPageState>();
+          var parentState = context
+              .findAncestorStateOfType<_ChapterCommentsPageState>();
           showSideBar(
             context,
             ChapterCommentsPage(
@@ -660,8 +649,9 @@ class _EmbeddedChapterCommentsPageState
         });
       }
     } else if (mounted) {
-      var filteredComments =
-          res.data.where((c) => !_shouldBlockComment(c)).toList();
+      var filteredComments = res.data
+          .where((c) => !shouldBlockComment(c))
+          .toList();
       setState(() {
         _comments = filteredComments;
         _loading = false;
@@ -684,8 +674,9 @@ class _EmbeddedChapterCommentsPageState
       if (res.error) {
         context.showMessage(message: res.errorMessage ?? "Unknown Error".tl);
       } else {
-        var filteredComments =
-            res.data.where((c) => !_shouldBlockComment(c)).toList();
+        var filteredComments = res.data
+            .where((c) => !shouldBlockComment(c))
+            .toList();
         setState(() {
           _comments!.addAll(filteredComments);
           _page++;
@@ -771,9 +762,7 @@ class _EmbeddedChapterCommentsPageState
         withAppbar: false,
       );
     } else if (_comments == null || _comments!.isEmpty) {
-      return Center(
-        child: Text("No comments yet".tl, style: ts.s14),
-      );
+      return Center(child: Text("No comments yet".tl, style: ts.s14));
     } else {
       var showAvatar = _comments!.any((e) => e.avatar != null);
       return _buildCommentsList(showAvatar);
@@ -781,9 +770,10 @@ class _EmbeddedChapterCommentsPageState
   }
 
   Widget _buildCommentsList(bool showAvatar) {
-    final isLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
     final crossAxisCount = isLandscape ? 2 : 1;
-    
+
     return Scrollbar(
       controller: _scrollController,
       thumbVisibility: true,

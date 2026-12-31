@@ -232,7 +232,7 @@ class _FavoritesOverviewState extends State<_FavoritesOverview> {
               final folder = localFolders[index - 1];
               return _OverviewFolderTile(
                 icon: Icons.folder,
-                title: getFavoriteDataOrNull(folder)?.title ?? folder,
+                title: folder,
                 count: LocalFavoritesManager().folderComics(folder),
                 columns: columns,
                 onTap: () => favoritesPage.setFolder(false, folder),

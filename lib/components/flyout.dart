@@ -58,20 +58,43 @@ class Flyout extends StatefulWidget {
 }
 
 class FlyoutState extends State<Flyout> {
+  late final void Function() _showRef = show;
+
+  void _bind(FlyoutController? controller) {
+    controller?._show = _showRef;
+  }
+
+  void _unbind(FlyoutController? controller) {
+    if (controller?._show == _showRef) {
+      controller?._show = null;
+    }
+  }
+
   @override
   void initState() {
-    if (widget.controller != null) {
-      widget.controller?._show = show;
-    }
+    _bind(widget.controller);
     super.initState();
   }
 
   @override
   void didChangeDependencies() {
-    if (widget.controller != null) {
-      widget.controller?._show = show;
-    }
+    _bind(widget.controller);
     super.didChangeDependencies();
+  }
+
+  @override
+  void didUpdateWidget(covariant Flyout oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _unbind(oldWidget.controller);
+      _bind(widget.controller);
+    }
+  }
+
+  @override
+  void dispose() {
+    _unbind(widget.controller);
+    super.dispose();
   }
 
   @override
@@ -98,12 +121,10 @@ class FlyoutState extends State<Flyout> {
   void show() {
     var renderBox = context.findRenderObject() as RenderBox;
     var rect = renderBox.localToGlobal(Offset.zero) & renderBox.size;
-    var navigator = widget.navigator ??
-        Navigator.of(
-          context,
-          rootNavigator: true,
-        );
-    navigator.push(PageRouteBuilder(
+    var navigator =
+        widget.navigator ?? Navigator.of(context, rootNavigator: true);
+    navigator.push(
+      PageRouteBuilder(
         fullscreenDialog: true,
         barrierDismissible: true,
         opaque: false,
@@ -112,16 +133,23 @@ class FlyoutState extends State<Flyout> {
         pageBuilder: (context, animation, secondaryAnimation) {
           var left = rect.left;
           var top = rect.bottom;
+          final screen = MediaQuery.of(context).size;
 
-          if (left + minFlyoutWidth > MediaQuery.of(context).size.width) {
-            left = MediaQuery.of(context).size.width - minFlyoutWidth;
+          if (left + minFlyoutWidth > screen.width) {
+            left = screen.width - minFlyoutWidth;
           }
-          if (top + minFlyoutHeight > MediaQuery.of(context).size.height) {
-            top = MediaQuery.of(context).size.height - minFlyoutHeight;
+          if (top + minFlyoutHeight > screen.height) {
+            top = screen.height - minFlyoutHeight;
           }
+          if (left < 0) left = 0;
+          if (top < 0) top = 0;
 
-          Widget transition(BuildContext context, Animation<double> animation,
-              Animation<double> secondaryAnimation, Widget flyout) {
+          Widget transition(
+            BuildContext context,
+            Animation<double> animation,
+            Animation<double> secondaryAnimation,
+            Widget flyout,
+          ) {
             return SlideTransition(
               position: Tween<Offset>(
                 begin: const Offset(0, -0.05),
@@ -153,23 +181,30 @@ class FlyoutState extends State<Flyout> {
                 top: top,
                 bottom: 0,
                 child: transition(
-                    context,
-                    animation,
-                    secondaryAnimation,
-                    Align(
-                      alignment: Alignment.topLeft,
-                      child: widget.flyoutBuilder(context),
-                    )),
-              )
+                  context,
+                  animation,
+                  secondaryAnimation,
+                  Align(
+                    alignment: Alignment.topLeft,
+                    child: widget.flyoutBuilder(context),
+                  ),
+                ),
+              ),
             ],
           );
-        }));
+        },
+      ),
+    );
   }
 }
 
 class FlyoutContent extends StatelessWidget {
-  const FlyoutContent(
-      {super.key, required this.title, required this.actions, this.content});
+  const FlyoutContent({
+    super.key,
+    required this.title,
+    required this.actions,
+    this.content,
+  });
 
   final String title;
 
@@ -187,9 +222,7 @@ class FlyoutContent extends StatelessWidget {
           type: MaterialType.card,
           color: context.colorScheme.surface.toOpacity(0.82),
           child: Container(
-            constraints: const BoxConstraints(
-              minWidth: minFlyoutWidth,
-            ),
+            constraints: const BoxConstraints(minWidth: minFlyoutWidth),
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(8),
@@ -201,13 +234,15 @@ class FlyoutContent extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 16)),
-                if (content != null) content!,
-                const SizedBox(
-                  height: 12,
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
                 ),
+                if (content != null) content!,
+                const SizedBox(height: 12),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.end,

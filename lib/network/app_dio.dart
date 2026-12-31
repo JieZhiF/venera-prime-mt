@@ -143,7 +143,9 @@ class MyLogInterceptor implements Interceptor {
         }).toList();
         if (redacted) {
           final joined = safeParts.join('&');
-          return joined.length > 4096 ? '${joined.substring(0, 4096)}…' : joined;
+          return joined.length > 4096
+              ? '${joined.substring(0, 4096)}…'
+              : joined;
         }
       }
     }
@@ -568,6 +570,8 @@ class RHttpAdapter implements HttpClientAdapter {
     final overrides = _getOverrides();
     final hosts = overrides.keys.toList()..sort();
     final sni = appdata.settings['sni'] != false;
+    // rhttp exposes certificate verification as a client-wide switch, so the
+    // debug setting cannot be narrowed to a single host without a native change.
     final verifyCertificates = appdata.settings['ignoreBadCertificate'] != true;
     final key = jsonEncode([
       proxy,
@@ -954,17 +958,21 @@ class RHttpAdapter implements HttpClientAdapter {
         controller.add(chunk);
       },
       onError: (Object error, StackTrace stackTrace) {
-        if (finished) return;
-        finished = true;
         idleTimer?.cancel();
-        controller.addError(error, stackTrace);
-        closeOutput();
+        if (!finished) {
+          finished = true;
+          controller.addError(error, stackTrace);
+          closeOutput();
+        }
+        _cancelStream(subscription);
       },
       onDone: () {
-        if (finished) return;
-        finished = true;
         idleTimer?.cancel();
-        closeOutput();
+        if (!finished) {
+          finished = true;
+          closeOutput();
+        }
+        _cancelStream(subscription);
       },
       cancelOnError: false,
     );
@@ -1098,8 +1106,7 @@ class RHttpAdapter implements HttpClientAdapter {
       302 => "Found",
       400 => "Invalid Status Code 400: The Request is invalid.",
       401 => "Invalid Status Code 401: The Request is unauthorized.",
-      403 =>
-        "Invalid Status Code 403: No permission to access the resource. Check your account or network.",
+      403 => "Invalid Status Code 403: No permission to access the resource. Check your account or network.",
       404 => "Invalid Status Code 404: Not found.",
       429 =>
         "Invalid Status Code 429: Too many requests. Please try again later.",

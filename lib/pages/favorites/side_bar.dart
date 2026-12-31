@@ -182,6 +182,7 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
                 text: 'Create Folder'.tl,
                 onClick: () {
                   newFolder().then((value) {
+                    if (!mounted) return;
                     setState(() {
                       folders = LocalFavoritesManager().folderNames;
                     });
@@ -193,6 +194,7 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
                 text: 'Sort'.tl,
                 onClick: () {
                   sortFolders().then((value) {
+                    if (!mounted) return;
                     setState(() {
                       folders = LocalFavoritesManager().folderNames;
                     });
@@ -249,9 +251,7 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
     } else {
       count = LocalFavoritesManager().folderComics(name);
     }
-    var folderName = name == _localAllFolderLabel
-        ? "All".tl
-        : getFavoriteDataOrNull(name)?.title ?? name;
+    var folderName = name == _localAllFolderLabel ? "All".tl : name;
     return InkWell(
       onTap: () {
         if (isSelected) {

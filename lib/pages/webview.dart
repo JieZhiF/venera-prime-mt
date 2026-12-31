@@ -15,6 +15,7 @@ import 'package:venera/foundation/log.dart';
 import 'package:venera/network/proxy.dart';
 import 'package:venera/utils/ext.dart';
 import 'package:venera/utils/translations.dart';
+
 import 'dart:io' as io;
 
 export 'package:flutter_inappwebview/flutter_inappwebview.dart'
@@ -79,22 +80,23 @@ extension WebviewExtension on InAppWebViewController {
 }
 
 class AppWebview extends StatefulWidget {
-  const AppWebview(
-      {required this.initialUrl,
-      this.onTitleChange,
-      this.onNavigation,
-      this.singlePage = false,
-      this.onStarted,
-      this.onLoadStop,
-      super.key});
+  const AppWebview({
+    required this.initialUrl,
+    this.onTitleChange,
+    this.onNavigation,
+    this.singlePage = false,
+    this.onStarted,
+    this.onLoadStop,
+    super.key,
+  });
 
   final String initialUrl;
 
   final void Function(String title, InAppWebViewController controller)?
-      onTitleChange;
+  onTitleChange;
 
   final bool Function(String url, InAppWebViewController controller)?
-      onNavigation;
+  onNavigation;
 
   final void Function(InAppWebViewController controller)? onStarted;
 
@@ -103,6 +105,8 @@ class AppWebview extends StatefulWidget {
   final bool singlePage;
 
   static WebViewEnvironment? webViewEnvironment;
+  static Future<WebViewEnvironment>? _windowsEnvironmentFuture;
+  static int _androidOpenCount = 0;
 
   @override
   State<AppWebview> createState() => _AppWebviewState();
@@ -122,7 +126,9 @@ class _AppWebviewState extends State<AppWebview> {
     // WebViewFeature and ProxyController are Android-only plugin APIs.
     // WKWebView uses the platform network configuration on iOS/macOS.
     if (defaultTargetPlatform == TargetPlatform.android &&
-        await WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+        await WebViewFeature.isFeatureSupported(
+          WebViewFeature.PROXY_OVERRIDE,
+        )) {
       final proxyController = ProxyController.instance();
       await proxyController.clearProxyOverride();
       if (proxy != "system" && proxy != "direct") {
@@ -142,12 +148,63 @@ class _AppWebviewState extends State<AppWebview> {
     if (!App.isWindows) {
       return true;
     }
-    AppWebview.webViewEnvironment = await WebViewEnvironment.create(
-      settings: WebViewEnvironmentSettings(
-        userDataFolder: "${App.dataPath}\\webview",
-      ),
-    );
+    await _ensureWindowsWebViewEnvironment();
     return true;
+  }
+
+  static Future<WebViewEnvironment> _ensureWindowsWebViewEnvironment() {
+    final existing = AppWebview.webViewEnvironment;
+    if (existing != null) {
+      return Future.value(existing);
+    }
+    return AppWebview._windowsEnvironmentFuture ??= () async {
+      try {
+        final created = await WebViewEnvironment.create(
+          settings: WebViewEnvironmentSettings(
+            userDataFolder: "${App.dataPath}\\webview",
+          ),
+        );
+        AppWebview.webViewEnvironment = created;
+        return created;
+      } catch (_) {
+        AppWebview._windowsEnvironmentFuture = null;
+        rethrow;
+      }
+    }();
+  }
+
+  static Future<void> _restoreAndroidProxyOverride() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    if (!await WebViewFeature.isFeatureSupported(
+      WebViewFeature.PROXY_OVERRIDE,
+    )) {
+      return;
+    }
+    try {
+      await ProxyController.instance().clearProxyOverride();
+    } catch (e, s) {
+      Log.error("WebView", "Failed to restore proxy override", s);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      AppWebview._androidOpenCount++;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      AppWebview._androidOpenCount--;
+      if (AppWebview._androidOpenCount <= 0) {
+        AppWebview._androidOpenCount = 0;
+        unawaited(_restoreAndroidProxyOverride());
+      }
+    }
+    super.dispose();
   }
 
   @override
@@ -158,42 +215,38 @@ class _AppWebviewState extends State<AppWebview> {
         child: IconButton(
           icon: const Icon(Icons.more_horiz),
           onPressed: () {
-            showMenuX(
-              context,
-              Offset(context.width, context.padding.top),
-              [
-                MenuEntry(
-                  icon: Icons.open_in_browser,
-                  text: "Open in browser".tl,
-                  onClick: () async {
-                    final currentUrl = await controller?.getUrl();
-                    if (currentUrl == null) return;
-                    final url = currentUrl.toString();
-                    if (!isAllowedExternalWebviewUrl(url)) return;
-                    await launchUrlString(url);
-                  },
-                ),
-                MenuEntry(
-                  icon: Icons.copy,
-                  text: "Copy link".tl,
-                  onClick: () async {
-                    final currentUrl = await controller?.getUrl();
-                    if (currentUrl == null) return;
-                    await Clipboard.setData(
-                      ClipboardData(text: currentUrl.toString()),
-                    );
-                  },
-                ),
-                MenuEntry(
-                  icon: Icons.refresh,
-                  text: "Reload".tl,
-                  onClick: () => controller?.reload(),
-                ),
-              ],
-            );
+            showMenuX(context, Offset(context.width, context.padding.top), [
+              MenuEntry(
+                icon: Icons.open_in_browser,
+                text: "Open in browser".tl,
+                onClick: () async {
+                  final currentUrl = await controller?.getUrl();
+                  if (currentUrl == null) return;
+                  final url = currentUrl.toString();
+                  if (!isAllowedExternalWebviewUrl(url)) return;
+                  await launchUrlString(url);
+                },
+              ),
+              MenuEntry(
+                icon: Icons.copy,
+                text: "Copy link".tl,
+                onClick: () async {
+                  final currentUrl = await controller?.getUrl();
+                  if (currentUrl == null) return;
+                  await Clipboard.setData(
+                    ClipboardData(text: currentUrl.toString()),
+                  );
+                },
+              ),
+              MenuEntry(
+                icon: Icons.refresh,
+                text: "Reload".tl,
+                onClick: () => controller?.reload(),
+              ),
+            ]);
           },
         ),
-      )
+      ),
     ];
 
     Widget body = FutureBuilder(
@@ -205,9 +258,7 @@ class _AppWebviewState extends State<AppWebview> {
         if (!e.hasData) {
           return const SizedBox();
         }
-        return createWebviewWithEnvironment(
-          AppWebview.webViewEnvironment,
-        );
+        return createWebviewWithEnvironment(AppWebview.webViewEnvironment);
       },
     );
 
@@ -216,28 +267,24 @@ class _AppWebviewState extends State<AppWebview> {
         Positioned.fill(child: body),
         if (_progress < 1.0)
           const Positioned.fill(
-              child: Center(child: CircularProgressIndicator()))
+            child: Center(child: CircularProgressIndicator()),
+          ),
       ],
     );
 
     return Scaffold(
-        appBar: Appbar(
-          title: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          actions: actions,
-        ),
-        body: body);
+      appBar: Appbar(
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: actions,
+      ),
+      body: body,
+    );
   }
 
   Widget createWebviewWithEnvironment(WebViewEnvironment? e) {
     return InAppWebView(
       webViewEnvironment: e,
-      initialSettings: InAppWebViewSettings(
-        isInspectable: kDebugMode,
-      ),
+      initialSettings: InAppWebViewSettings(isInspectable: kDebugMode),
       initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl)),
       onTitleChanged: (c, t) {
         if (mounted) {
@@ -250,7 +297,7 @@ class _AppWebviewState extends State<AppWebview> {
       shouldOverrideUrlLoading: (c, r) async {
         var res =
             widget.onNavigation?.call(r.request.url?.toString() ?? "", c) ??
-                false;
+            false;
         if (res) {
           return NavigationActionPolicy.CANCEL;
         } else {
@@ -288,12 +335,13 @@ class DesktopWebview {
 
   final void Function()? onClose;
 
-  DesktopWebview(
-      {required this.initialUrl,
-      this.onTitleChange,
-      this.onNavigation,
-      this.onStarted,
-      this.onClose});
+  DesktopWebview({
+    required this.initialUrl,
+    this.onTitleChange,
+    this.onNavigation,
+    this.onStarted,
+    this.onClose,
+  });
 
   Webview? _webview;
 
@@ -357,12 +405,13 @@ class DesktopWebview {
   void open() async {
     _closed = false;
     final webview = await WebviewWindow.create(
-        configuration: CreateConfiguration(
-      useWindowPositionAndSize: true,
-      userDataFolderWindows: "${App.dataPath}\\webview",
-      title: "webview",
-      proxy: await getProxy(),
-    ));
+      configuration: CreateConfiguration(
+        useWindowPositionAndSize: true,
+        userDataFolderWindows: "${App.dataPath}\\webview",
+        title: "webview",
+        proxy: await getProxy(),
+      ),
+    );
     if (_closed) {
       webview.close();
       return;

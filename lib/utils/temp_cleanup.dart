@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -137,6 +138,18 @@ abstract final class TempCleanup {
   static int _activeImports = 0;
   static int _activeExports = 0;
   static int _activeDataOps = 0;
+  static Future<void> _libraryWork = Future.value();
+
+  /// Serializes local-library mutations with cleanup so registered-directory
+  /// snapshots cannot go stale while an import or rescan is in flight.
+  static Future<T> withLibraryLock<T>(Future<T> Function() action) {
+    final operation = _libraryWork.then((_) => action());
+    _libraryWork = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return operation;
+  }
 
   static bool get hasActiveImport => _activeImports > 0;
   static bool get hasActiveExport => _activeExports > 0;
@@ -378,6 +391,9 @@ abstract final class TempCleanup {
       name.startsWith('pdf_import_') ||
       name.startsWith('pdf_out_');
 
+  static bool _isSelectedDirectoryName(String name) =>
+      name == 'selected_directory' || name.startsWith('selected_directory_');
+
   static bool _isDownloadBusy() =>
       LocalManager().isInitialized &&
       LocalManager().downloadingTasks.isNotEmpty;
@@ -411,8 +427,12 @@ abstract final class TempCleanup {
     if (name.startsWith('archive_staging_') || name == 'saf_download_staging') {
       return _isDownloadBusy() ? name : null;
     }
-    if (name == 'selected_directory') {
-      return (IO.isSelectingFiles || hasActiveImport) ? name : null;
+    if (_isSelectedDirectoryName(name)) {
+      return (IO.isSelectingFiles ||
+              IO.hasActiveDirectAccess ||
+              hasActiveImport)
+          ? name
+          : null;
     }
     if (!isDirectory && name.endsWith('.venera')) {
       return (hasActiveDataOp || _isWebDavBusy()) ? name : null;
@@ -430,7 +450,7 @@ abstract final class TempCleanup {
     if (name.startsWith('webdav-')) return true;
     if (name.startsWith('archive_staging_')) return isDirectory;
     if (name == 'saf_download_staging') return isDirectory;
-    if (name == 'selected_directory') return true;
+    if (_isSelectedDirectoryName(name)) return true;
     if (!isDirectory && name.endsWith('.venera')) return true;
     return false;
   }
@@ -652,50 +672,51 @@ abstract final class TempCleanup {
 
   static Future<TempCleanupResult> clean(
     Iterable<TempCleanupItem> selected,
-  ) async {
-    var deletedCount = 0;
-    var freedBytes = 0;
-    var skippedActiveCount = 0;
-    var failedCount = 0;
+  ) {
+    return withLibraryLock(() async {
+      var deletedCount = 0;
+      var freedBytes = 0;
+      var skippedActiveCount = 0;
+      var failedCount = 0;
 
-    final registeredDirs = LocalManager().isInitialized
-        ? <String>{
-            for (final comic in LocalManager().getComics(LocalSortType.name))
-              p.canonicalize(comic.baseDir),
-          }
-        : const <String>{};
-    final activeDownloadDirs = LocalManager().isInitialized
-        ? <String>{
-            for (final task in LocalManager().downloadingTasks)
-              if (task.path != null) p.canonicalize(task.path!),
-          }
-        : const <String>{};
-
-    for (final item in selected) {
-      if (!_canSafelyDeleteNow(item, registeredDirs, activeDownloadDirs)) {
-        skippedActiveCount++;
-        continue;
+      for (final item in selected) {
+        final registeredDirs = LocalManager().isInitialized
+            ? <String>{
+                for (final comic in LocalManager().getComics(LocalSortType.name))
+                  p.canonicalize(comic.baseDir),
+              }
+            : const <String>{};
+        final activeDownloadDirs = LocalManager().isInitialized
+            ? <String>{
+                for (final task in LocalManager().downloadingTasks)
+                  if (task.path != null) p.canonicalize(task.path!),
+              }
+            : const <String>{};
+        if (!_canSafelyDeleteNow(item, registeredDirs, activeDownloadDirs)) {
+          skippedActiveCount++;
+          continue;
+        }
+        try {
+          final entity = item.isDirectory
+              ? Directory(item.path)
+              : File(item.path);
+          if (!await entity.exists()) continue;
+          await entity.delete(recursive: item.isDirectory);
+          deletedCount++;
+          freedBytes += item.sizeBytes;
+        } catch (e, s) {
+          failedCount++;
+          Log.error('TempCleanup', 'Failed to delete ${item.path}: $e', s);
+        }
       }
-      try {
-        final entity = item.isDirectory
-            ? Directory(item.path)
-            : File(item.path);
-        if (!await entity.exists()) continue;
-        await entity.delete(recursive: item.isDirectory);
-        deletedCount++;
-        freedBytes += item.sizeBytes;
-      } catch (e, s) {
-        failedCount++;
-        Log.error('TempCleanup', 'Failed to delete ${item.path}: $e', s);
-      }
-    }
 
-    return TempCleanupResult(
-      deletedCount: deletedCount,
-      freedBytes: freedBytes,
-      skippedActiveCount: skippedActiveCount,
-      failedCount: failedCount,
-    );
+      return TempCleanupResult(
+        deletedCount: deletedCount,
+        freedBytes: freedBytes,
+        skippedActiveCount: skippedActiveCount,
+        failedCount: failedCount,
+      );
+    });
   }
 
   static bool _canSafelyDeleteNow(
@@ -710,6 +731,10 @@ abstract final class TempCleanup {
         if (item.name == 'updates') return false;
         if (!_isStrictlyWithin(App.cachePath, item.path)) return false;
         if (!_isKnownCacheTempEntry(item.name, item.isDirectory)) return false;
+        if (_isSelectedDirectoryName(item.name) &&
+            IO.isActiveDirectAccessPath(item.path)) {
+          return false;
+        }
         return _activeSkipReasonForCacheEntry(item.name, item.isDirectory) ==
             null;
       case TempCleanupCategory.restoreBackups:

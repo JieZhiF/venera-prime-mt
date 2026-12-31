@@ -394,11 +394,17 @@ class CacheManager {
 
   Future<void> close() async {
     if (_closed) return;
-    await _reconciling;
-    await _cleaning;
-    _closed = true;
-    await _tail;
-    _db.dispose();
-    _size.dispose();
+    try {
+      await _reconciling;
+      await _cleaning;
+    } finally {
+      _closed = true;
+      try {
+        await _tail;
+      } finally {
+        _db.dispose();
+        _size.dispose();
+      }
+    }
   }
 }

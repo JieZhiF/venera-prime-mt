@@ -91,4 +91,40 @@ void main() {
       manager.clear();
     }
   });
+
+  test('URI lookup keeps header variants and returns the newest body', () {
+    final manager = NetworkCacheManager();
+    manager.clear();
+    final uri = Uri.parse('https://example.test/chapter');
+    try {
+      manager.setCache(
+        NetworkCache(
+          uri: uri,
+          requestHeaders: const {'cookie': 'session=old'},
+          responseHeaders: const {},
+          data: 'old-html',
+          time: DateTime(2026, 1, 1),
+          size: 8,
+        ),
+      );
+      manager.setCache(
+        NetworkCache(
+          uri: uri,
+          requestHeaders: const {'cookie': 'session=new'},
+          responseHeaders: const {},
+          data: 'new-html',
+          time: DateTime(2026, 1, 2),
+          size: 8,
+        ),
+      );
+
+      expect(manager.cachesForUri(uri).map((cache) => cache.data), [
+        'new-html',
+        'old-html',
+      ]);
+      expect(manager.getCache(uri)?.data, 'new-html');
+    } finally {
+      manager.clear();
+    }
+  });
 }

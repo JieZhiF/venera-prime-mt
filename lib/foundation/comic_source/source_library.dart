@@ -183,7 +183,12 @@ class ComicSourceLibraryManager {
     if (library == null || !library.enabled || !isUnbound(sourceKey)) {
       throw StateError('Source binding is no longer available');
     }
-    if (sourceFileName.isEmpty || sourceFileName.contains('/')) {
+    if (sourceFileName.isEmpty ||
+        sourceFileName.contains('/') ||
+        sourceFileName.contains('\\') ||
+        sourceFileName.contains('\x00') ||
+        sourceFileName == '.' ||
+        sourceFileName == '..') {
       throw ArgumentError('Invalid source file name');
     }
     final map = _provenanceMap();

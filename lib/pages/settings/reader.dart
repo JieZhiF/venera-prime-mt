@@ -100,32 +100,22 @@ class _ReaderSettingsState extends State<ReaderSettings> {
       !_hasComicScope && appdata.settings.isDeviceSpecificSettingsEnabled();
 
   dynamic _readSetting(String name) {
-    if (_hasComicScope) {
-      return appdata.settings.getReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        name,
-      );
-    }
-    if (_hasDeviceScope) {
-      return appdata.settings.getDeviceReaderSetting(name);
-    }
-    return appdata.settings[name];
+    return appdata.settings.readScopedReaderSetting(
+      name,
+      comicId: _hasComicScope ? widget.comicId : null,
+      sourceKey: _hasComicScope ? widget.comicSource : null,
+      useDeviceSettings: _hasDeviceScope,
+    );
   }
 
   void _writeSetting(String name, dynamic value) {
-    if (_hasComicScope) {
-      appdata.settings.setReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        name,
-        value,
-      );
-    } else if (_hasDeviceScope) {
-      appdata.settings.setDeviceReaderSetting(name, value);
-    } else {
-      appdata.settings[name] = value;
-    }
+    appdata.settings.writeScopedReaderSetting(
+      name,
+      value,
+      comicId: _hasComicScope ? widget.comicId : null,
+      sourceKey: _hasComicScope ? widget.comicSource : null,
+      useDeviceSettings: _hasDeviceScope,
+    );
   }
 
   bool _isChapterCommentsAtEndSupported() {
@@ -164,15 +154,12 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         !isEnabledSpecificSettings &&
         appdata.settings.isDeviceSpecificSettingsEnabled();
 
-    dynamic readerSetting(String name) => comicId != null && sourceKey != null
-        ? appdata.settings.getReaderSetting(comicId, sourceKey, name)
-        : appdata.settings.getDeviceReaderSetting(name);
-    final effectiveMode = readerSetting('readerMode') as String;
+    final effectiveMode = _readSetting('readerMode') as String;
     final horizontalGallery =
         effectiveMode == 'galleryLeftToRight' ||
         effectiveMode == 'galleryRightToLeft';
     final twoPageSpread =
-        horizontalGallery && readerSetting('readerTwoPageSpread') == true;
+        horizontalGallery && _readSetting('readerTwoPageSpread') == true;
 
     return SmoothCustomScrollView(
       cacheExtent: SettingsSearchScope.cacheExtentOf(context),
@@ -266,9 +253,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   ReaderOrientationBehavior.rememberPerComic.storageValue:
                       "Remember separately for each comic".tl,
                 },
-                help:
-                    "Except for keeping rotation after exit, all modes restore the screen orientation from before entering the reader when leaving."
-                        .tl,
+                help: "Except for keeping rotation after exit, all modes restore the screen orientation from before entering the reader when leaving."
+                    .tl,
                 onChanged: () {
                   widget.onChanged?.call(ReaderOrientationBehavior.settingKey);
                 },
@@ -303,9 +289,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ).toSliver(),
         _SwitchSetting(
           title: 'Page margin'.tl,
-          subtitle:
-              'Continuous mode keeps pages connected; margins stay beside the reading area.'
-                  .tl,
+          subtitle: 'Continuous mode keeps pages connected; margins stay beside the reading area.'
+              .tl,
           settingKey: 'readerPageMarginEnabled',
           onChanged: () {
             setState(() {});
@@ -316,7 +301,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SliverAnimatedVisibility(
-          visible: readerSetting('readerPageMarginEnabled') == true,
+          visible: _readSetting('readerPageMarginEnabled') == true,
           child: ReaderPageMarginSetting(
             comicId: isEnabledSpecificSettings ? widget.comicId : null,
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
@@ -342,7 +327,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SliverAnimatedVisibility(
-          visible: readerSetting('readerNightMode') != 'none',
+          visible: _readSetting('readerNightMode') != 'none',
           child: _SliderSetting(
             title: 'Night mode intensity'.tl,
             settingsIndex: 'readerNightModeIntensity',
@@ -502,8 +487,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           visible:
               effectiveMode.startsWith('gallery') &&
               (twoPageSpread ||
-                  readerSetting('readerScreenPicNumberForLandscape') > 1 ||
-                  readerSetting('readerScreenPicNumberForPortrait') > 1),
+                  _readSetting('readerScreenPicNumberForLandscape') > 1 ||
+                  _readSetting('readerScreenPicNumberForPortrait') > 1),
           child: _SwitchSetting(
             title: "Show single image on first page".tl,
             settingKey: "showSingleImageOnFirstPage",
@@ -554,7 +539,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SliverAnimatedVisibility(
-          visible: readerSetting('enableLongPressToZoom') == true,
+          visible: _readSetting('enableLongPressToZoom') == true,
           child: SelectSetting(
             title: "Long press zoom position".tl,
             settingKey: "longPressZoomPosition",
@@ -630,9 +615,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           onChanged: () {
             widget.onChanged?.call("quickCollectImage");
           },
-          help:
-              "On the image browsing page, you can quickly collect images by sliding horizontally or vertically according to your reading mode"
-                  .tl,
+          help: "On the image browsing page, you can quickly collect images by sliding horizontally or vertically according to your reading mode"
+              .tl,
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
@@ -729,15 +713,12 @@ class _ReaderPageMarginSettingState extends State<ReaderPageMarginSetting> {
   static const settingKey = 'readerPageMarginPercent';
 
   double get value {
-    final stored = widget.comicId != null
-        ? appdata.settings.getReaderSetting(
-            widget.comicId!,
-            widget.comicSource!,
-            settingKey,
-          )
-        : widget.useDeviceSettings
-        ? appdata.settings.getDeviceReaderSetting(settingKey)
-        : appdata.settings[settingKey];
+    final stored = appdata.settings.readScopedReaderSetting(
+      settingKey,
+      comicId: widget.comicId,
+      sourceKey: widget.comicSource,
+      useDeviceSettings: widget.useDeviceSettings,
+    );
     return stored is num && stored.isFinite
         ? stored.toDouble().clamp(0, 40)
         : 19.3;
@@ -747,18 +728,13 @@ class _ReaderPageMarginSettingState extends State<ReaderPageMarginSetting> {
     // Store tenths of a percent without slider floating-point noise.
     value = (value * 10).round() / 10;
     setState(() {
-      if (widget.comicId != null) {
-        appdata.settings.setReaderSetting(
-          widget.comicId!,
-          widget.comicSource!,
-          settingKey,
-          value,
-        );
-      } else if (widget.useDeviceSettings) {
-        appdata.settings.setDeviceReaderSetting(settingKey, value);
-      } else {
-        appdata.settings[settingKey] = value;
-      }
+      appdata.settings.writeScopedReaderSetting(
+        settingKey,
+        value,
+        comicId: widget.comicId,
+        sourceKey: widget.comicSource,
+        useDeviceSettings: widget.useDeviceSettings,
+      );
     });
     widget.onChanged();
   }

@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:venera/foundation/app.dart';
 import 'package:venera/network/app_dio.dart';
@@ -34,40 +35,139 @@ class NetworkCacheManager implements Interceptor {
 
   factory NetworkCacheManager() => instance;
 
-  final Map<Uri, NetworkCache> _cache = {};
+  final Map<String, NetworkCache> _cache = {};
 
   int size = 0;
 
   NetworkCache? getCache(Uri uri) {
-    return _cache[uri];
+    NetworkCache? found;
+    for (final cache in _cache.values) {
+      if (cache.uri != uri) continue;
+      if (found == null || !cache.time.isBefore(found.time)) {
+        found = cache;
+      }
+    }
+    return found;
+  }
+
+  /// All cached variants for [uri], newest first.
+  ///
+  /// Cache entries are keyed by URI and request headers, so the same chapter
+  /// URL can have more than one stored body.
+  List<NetworkCache> cachesForUri(Uri uri) {
+    final found = <NetworkCache>[
+      for (final cache in _cache.values)
+        if (cache.uri == uri) cache,
+    ];
+    found.sort((a, b) => b.time.compareTo(a.time));
+    return found;
+  }
+
+  NetworkCache? _getCacheFor(Uri uri, Map<String, dynamic> headers) {
+    return _cache[_entryKey(uri, headers)];
   }
 
   static const _maxCacheSize = 10 * 1024 * 1024;
 
+  static const _ignoredCacheKeyHeaders = {
+    'cache-time',
+    'prevent-parallel',
+    'date',
+    'connection',
+  };
+
+  static String _entryKey(Uri uri, Map<String, dynamic> headers) {
+    final entries = <String, String>{};
+    headers.forEach((key, value) {
+      final lower = key.toLowerCase();
+      if (_ignoredCacheKeyHeaders.contains(lower)) return;
+      entries[lower] = value is Iterable
+          ? value.map((e) => e.toString()).join(',')
+          : value.toString();
+    });
+    final keys = entries.keys.toList()..sort();
+    return '$uri\n${[for (final key in keys) '$key=${entries[key]}'].join('\n')}';
+  }
+
+  static Map<String, dynamic> _copyRequestHeaders(
+    Map<String, dynamic> headers,
+  ) {
+    return headers.map((key, value) {
+      if (value is List) {
+        return MapEntry(key, List<dynamic>.from(value));
+      }
+      return MapEntry(key, value);
+    });
+  }
+
+  static Object? _copyData(Object? data) {
+    if (data is Uint8List) return Uint8List.fromList(data);
+    if (data is List<int>) return List<int>.from(data);
+    return data;
+  }
+
+  static NetworkCache _copyCache(NetworkCache cache) {
+    return NetworkCache(
+      uri: cache.uri,
+      requestHeaders: _copyRequestHeaders(cache.requestHeaders),
+      responseHeaders: _stripSetCookieHeaders(cache.responseHeaders),
+      data: _copyData(cache.data),
+      time: cache.time,
+      size: cache.size,
+    );
+  }
+
   void setCache(NetworkCache cache) {
-    removeCache(cache.uri);
-    if (cache.size > _maxCacheSize) {
+    final stored = _copyCache(cache);
+    _removeCacheEntry(stored.uri, stored.requestHeaders);
+    if (stored.size > _maxCacheSize) {
       return;
     }
-    while (_cache.isNotEmpty && size + cache.size > _maxCacheSize) {
+    while (_cache.isNotEmpty && size + stored.size > _maxCacheSize) {
       size -= _cache.values.first.size;
       _cache.remove(_cache.keys.first);
     }
-    _cache[cache.uri] = cache;
-    size += cache.size;
+    _cache[_entryKey(stored.uri, stored.requestHeaders)] = stored;
+    size += stored.size;
   }
 
-  void removeCache(Uri uri) {
-    var cache = _cache[uri];
+  void _removeCacheEntry(Uri uri, Map<String, dynamic> headers) {
+    final key = _entryKey(uri, headers);
+    final cache = _cache[key];
     if (cache != null) {
       size -= cache.size;
     }
-    _cache.remove(uri);
+    _cache.remove(key);
+  }
+
+  void removeCache(Uri uri) {
+    final keys = _cache.entries
+        .where((entry) => entry.value.uri == uri)
+        .map((entry) => entry.key)
+        .toList();
+    for (final key in keys) {
+      size -= _cache[key]!.size;
+      _cache.remove(key);
+    }
   }
 
   void clear() {
     _cache.clear();
     size = 0;
+  }
+
+  static String? _headerValue(Map<String, dynamic> headers, String name) {
+    final lower = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == lower) {
+        return entry.value?.toString();
+      }
+    }
+    return null;
+  }
+
+  static void _stripInternalHeaders(Map<String, dynamic> headers) {
+    headers.removeWhere((key, _) => key.toLowerCase() == 'cache-time');
   }
 
   @override
@@ -157,28 +257,26 @@ class NetworkCacheManager implements Interceptor {
     if (options.method != "GET") {
       return handler.next(options);
     }
-    var cache = getCache(options.uri);
+    var cache = _getCacheFor(options.uri, options.headers);
+    final cacheTime = _headerValue(options.headers, 'cache-time');
     if (cache == null ||
         !compareHeaders(options.headers, cache.requestHeaders)) {
-      if (options.headers['cache-time'] != null) {
-        options.headers.remove('cache-time');
-      }
+      _stripInternalHeaders(options.headers);
       return handler.next(options);
     } else {
-      if (options.headers['cache-time'] == 'no') {
-        options.headers.remove('cache-time');
-        removeCache(options.uri);
+      if (cacheTime == 'no') {
+        _stripInternalHeaders(options.headers);
+        _removeCacheEntry(options.uri, cache.requestHeaders);
         return handler.next(options);
       }
     }
     var time = DateTime.now();
     var diff = time.difference(cache.time);
-    if (options.headers['cache-time'] == 'long' &&
-        diff < const Duration(hours: 6)) {
+    if (cacheTime == 'long' && diff < const Duration(hours: 6)) {
       return handler.resolve(
         Response(
           requestOptions: options,
-          data: cache.data,
+          data: _copyData(cache.data),
           headers: _buildCachedHeaders(cache),
           statusCode: 200,
         ),
@@ -187,7 +285,7 @@ class NetworkCacheManager implements Interceptor {
       return handler.resolve(
         Response(
           requestOptions: options,
-          data: cache.data,
+          data: _copyData(cache.data),
           headers: _buildCachedHeaders(cache),
           statusCode: 200,
         ),
@@ -202,7 +300,7 @@ class NetworkCacheManager implements Interceptor {
           return handler.resolve(
             Response(
               requestOptions: options,
-              data: cache.data,
+              data: _copyData(cache.data),
               headers: _buildCachedHeaders(cache),
               statusCode: 200,
             ),
@@ -214,15 +312,15 @@ class NetworkCacheManager implements Interceptor {
         dio.close();
       }
     }
-    removeCache(options.uri);
-    options.headers.remove('cache-time');
+    _removeCacheEntry(options.uri, cache.requestHeaders);
+    _stripInternalHeaders(options.headers);
     handler.next(options);
   }
 
   static bool compareHeaders(Map<String, dynamic> a, Map<String, dynamic> b) {
     a = Map.from(a);
     b = Map.from(b);
-    const shouldIgnore = [
+    const shouldIgnore = {
       'cache-time',
       'prevent-parallel',
       'date',
@@ -237,12 +335,9 @@ class NetworkCacheManager implements Interceptor {
       'set-cookie2',
       'cf-cache-status',
       'cf-request-id',
-      'cf-ray',
-    ];
-    for (var key in shouldIgnore) {
-      a.remove(key);
-      b.remove(key);
-    }
+    };
+    a.removeWhere((key, _) => shouldIgnore.contains(key.toLowerCase()));
+    b.removeWhere((key, _) => shouldIgnore.contains(key.toLowerCase()));
     if (a.length != b.length) {
       return false;
     }
@@ -275,7 +370,7 @@ class NetworkCacheManager implements Interceptor {
       return handler.next(response);
     }
     if (_isCacheControlUncacheable(response.headers)) {
-      removeCache(response.realUri);
+      _removeCacheEntry(response.realUri, response.requestOptions.headers);
       return handler.next(response);
     }
     final targetUri = response.realUri;
@@ -287,11 +382,9 @@ class NetworkCacheManager implements Interceptor {
     if (size != null && size < 1024 * 1024 && size > 0) {
       var cache = NetworkCache(
         uri: targetUri,
-        requestHeaders: Map<String, dynamic>.from(
-          response.requestOptions.headers,
-        ),
+        requestHeaders: _copyRequestHeaders(response.requestOptions.headers),
         responseHeaders: _stripSetCookieHeaders(response.headers.map),
-        data: response.data,
+        data: _copyData(response.data),
         time: DateTime.now(),
         size: size,
       );

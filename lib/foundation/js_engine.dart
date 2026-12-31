@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+
 import 'package:crypto/crypto.dart';
 import 'package:dio/io.dart';
 import 'package:enough_convert/enough_convert.dart';
@@ -71,6 +72,11 @@ class JsIpcScope {
   /// subdomains of entries in this set are permitted.
   final Set<String>? allowedCookieDomains;
 
+  /// When true, cookie hosts outside [allowedCookieDomains] are logged and
+  /// still allowed. Used while collecting real-world source traffic before
+  /// switching the allowlist to hard enforcement.
+  final bool observeCookieDomains;
+
   /// Explicit static grant for `getClipboard` (default-deny).
   final bool allowClipboardRead;
 
@@ -89,6 +95,7 @@ class JsIpcScope {
   const JsIpcScope({
     this.sourceKey,
     this.allowedCookieDomains,
+    this.observeCookieDomains = false,
     this.allowClipboardRead = false,
     this.allowClipboardWrite = false,
     this.clipboardAccessCheck,
@@ -102,6 +109,7 @@ class JsIpcScope {
   factory JsIpcScope.forSource(
     String sourceKey, {
     Iterable<String>? allowedCookieDomains,
+    bool observeCookieDomains = false,
     bool allowClipboardRead = false,
     bool allowClipboardWrite = false,
     bool Function(bool isWrite)? clipboardAccessCheck,
@@ -121,11 +129,56 @@ class JsIpcScope {
     return JsIpcScope(
       sourceKey: sourceKey,
       allowedCookieDomains: Set.unmodifiable(normalizedDomains),
+      observeCookieDomains: observeCookieDomains,
       allowClipboardRead: allowClipboardRead,
       allowClipboardWrite: allowClipboardWrite,
       clipboardAccessCheck: clipboardAccessCheck,
       allowCallerSuppliedSourceKey: false,
     );
+  }
+
+  /// Collects cookie hosts from a source homepage, login page, and any extra
+  /// declarations. Invalid values are ignored.
+  static Set<String> collectAllowedCookieDomains({
+    String? sourceUrl,
+    String? loginUrl,
+    Iterable<Object?>? extraDomains,
+  }) {
+    final domains = <String>{};
+
+    void addHttpUrl(String? raw) {
+      if (raw == null || raw.isEmpty) return;
+      final parsed = Uri.tryParse(raw);
+      if (parsed != null &&
+          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+          parsed.host.isNotEmpty) {
+        final host = normalizeDomain(parsed.host);
+        if (host != null) domains.add(host);
+      }
+    }
+
+    void addDomainOrUrl(Object? raw) {
+      if (raw is! String || raw.isEmpty) return;
+      final parsed = Uri.tryParse(raw);
+      if (parsed != null &&
+          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+          parsed.host.isNotEmpty) {
+        final host = normalizeDomain(parsed.host);
+        if (host != null) domains.add(host);
+        return;
+      }
+      final normalized = normalizeDomain(raw);
+      if (normalized != null) domains.add(normalized);
+    }
+
+    addHttpUrl(sourceUrl);
+    addHttpUrl(loginUrl);
+    if (extraDomains != null) {
+      for (final domain in extraDomains) {
+        addDomainOrUrl(domain);
+      }
+    }
+    return domains;
   }
 
   /// Creates a source-bound scope deriving its initial cookie domain allowlist
@@ -134,27 +187,45 @@ class JsIpcScope {
     String sourceKey,
     String? sourceUrl, {
     Iterable<String>? extraCookieDomains,
+    bool observeCookieDomains = false,
     bool allowClipboardRead = false,
     bool allowClipboardWrite = false,
     bool Function(bool isWrite)? clipboardAccessCheck,
   }) {
-    final domains = <String>{
-      if (extraCookieDomains != null) ...extraCookieDomains,
-    };
-    if (sourceUrl != null && sourceUrl.isNotEmpty) {
-      final parsed = Uri.tryParse(sourceUrl);
-      if (parsed != null &&
-          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
-          parsed.host.isNotEmpty) {
-        domains.add(parsed.host);
-      }
-    }
     return JsIpcScope.forSource(
       sourceKey,
-      allowedCookieDomains: domains,
+      allowedCookieDomains: collectAllowedCookieDomains(
+        sourceUrl: sourceUrl,
+        extraDomains: extraCookieDomains,
+      ),
+      observeCookieDomains: observeCookieDomains,
       allowClipboardRead: allowClipboardRead,
       allowClipboardWrite: allowClipboardWrite,
       clipboardAccessCheck: clipboardAccessCheck,
+    );
+  }
+
+  /// Runtime scope for a loaded comic source.
+  ///
+  /// Cookie domains start from [sourceUrl], [loginUrl], and optional source
+  /// declarations. Enforcement stays in observe-only mode until traffic is
+  /// confirmed, so undeclared third-party hosts keep working while warnings
+  /// are collected.
+  factory JsIpcScope.forComicSource({
+    required String sourceKey,
+    String? sourceUrl,
+    String? loginUrl,
+    Iterable<Object?>? extraCookieDomains,
+    bool observeCookieDomains = true,
+  }) {
+    return JsIpcScope.forSource(
+      sourceKey,
+      allowedCookieDomains: collectAllowedCookieDomains(
+        sourceUrl: sourceUrl,
+        loginUrl: loginUrl,
+        extraDomains: extraCookieDomains,
+      ),
+      observeCookieDomains: observeCookieDomains,
     );
   }
 
@@ -163,10 +234,27 @@ class JsIpcScope {
   const JsIpcScope.computeSandbox()
     : sourceKey = null,
       allowedCookieDomains = const <String>{},
+      observeCookieDomains = false,
       allowClipboardRead = false,
       allowClipboardWrite = false,
       clipboardAccessCheck = null,
       allowCallerSuppliedSourceKey = false;
+
+  /// Temporary scope used only while reading source metadata before the
+  /// dedicated runtime is bound to a Dart-enforced [sourceKey].
+  ///
+  /// Constructors may call loadData/saveData with `this.key` before the runtime
+  /// is rebound to a Dart-enforced source key. Cookie access stays unrestricted
+  /// because some sources touch the network while evaluating class fields; the
+  /// bound runtime applies the observe-only allowlist.
+  /// Parse-time cookie hosts are logged because the allowlist is not known yet.
+  static const JsIpcScope parseProbe = JsIpcScope(
+    allowCallerSuppliedSourceKey: true,
+    allowedCookieDomains: null,
+    observeCookieDomains: true,
+    allowClipboardRead: false,
+    allowClipboardWrite: false,
+  );
 
   static bool _isIpLiteral(String host) {
     return host.contains(':') ||
@@ -253,13 +341,18 @@ class JsIpcScope {
       );
     }
     final allowed = allowedCookieDomains;
+    if (allowed == null && observeCookieDomains) {
+      Log.warning(
+        'JsEngine',
+        'Cookie domain observe: unbound runtime accessed cookies for host "${uri.host}".',
+      );
+    }
     if (allowed != null) {
       final hostAllowed = allowed.any(
         (domain) => hostMatchesDomain(uri.host, domain),
       );
       if (!hostAllowed) {
-        throw JsIpcPolicyException(
-          'cookie_domain_denied',
+        _denyOrObserveCookieDomain(
           'Source "${sourceKey ?? 'sandbox'}" cannot access cookies for host "${uri.host}".',
         );
       }
@@ -271,14 +364,21 @@ class JsIpcScope {
               (domain) => hostMatchesDomain(normalizedCookieDomain, domain),
             );
         if (!domainAllowed) {
-          throw JsIpcPolicyException(
-            'cookie_domain_denied',
+          _denyOrObserveCookieDomain(
             'Source "${sourceKey ?? 'sandbox'}" cannot set cookie domain "$cookieDomain".',
           );
         }
       }
     }
     return uri;
+  }
+
+  void _denyOrObserveCookieDomain(String message) {
+    if (observeCookieDomains) {
+      Log.warning('JsEngine', 'Cookie domain observe: $message');
+      return;
+    }
+    throw JsIpcPolicyException('cookie_domain_denied', message);
   }
 
   void ensureClipboardAllowed({required bool isWrite}) {
@@ -304,8 +404,19 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   ///
   /// The returned instance is not stored in the shared singleton cache, and
   /// its [dispose] does not clear [JsEngine()].
-  factory JsEngine.createIsolated(JsIpcScope scope) =>
-      JsEngine._create(boundScope: scope);
+  factory JsEngine.createIsolated(JsIpcScope scope) {
+    final engine = JsEngine._create(boundScope: scope);
+    _isolatedEngines.add(engine);
+    return engine;
+  }
+
+  /// Recreates Dio clients on the shared engine and every live isolated runtime.
+  static void resetAllDio() {
+    JsEngine().resetDio();
+    for (final engine in List<JsEngine>.of(_isolatedEngines)) {
+      engine.resetDio();
+    }
+  }
 
   static JsEngine? _cache;
 
@@ -316,15 +427,18 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
     allowClipboardWrite: false,
   );
 
-  final JsIpcScope? _boundScope;
+  static final Set<JsEngine> _isolatedEngines = <JsEngine>{};
+
+  JsIpcScope? _boundScope;
 
   JsEngine._create({this._boundScope});
 
   JsIpcScope? get boundScope => _boundScope;
 
   JsIpcScope _effectiveScope([JsIpcScope? override]) {
-    if (_boundScope != null) {
-      return _boundScope;
+    final boundScope = _boundScope;
+    if (boundScope != null) {
+      return boundScope;
     }
     if (override != null) {
       return override;
@@ -352,6 +466,14 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
 
   Dio? _dio;
 
+  Dio? _ioDio;
+
+  String? _ioDioProxy;
+
+  bool _ioDioReady = false;
+
+  Future<Dio>? _ioDioFuture;
+
   static void reset() {
     final old = _cache;
     _cache = null;
@@ -360,12 +482,101 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   }
 
   void resetDio() {
-    _dio = AppDio(
+    _closeHttpClients();
+    _dio = _createAppDio();
+  }
+
+  Dio _createAppDio() {
+    return AppDio(
       BaseOptions(
         responseType: ResponseType.plain,
         validateStatus: (status) => true,
       ),
     );
+  }
+
+  void _closeDio(Dio? dio) {
+    if (dio == null) return;
+    try {
+      dio.close(force: true);
+    } catch (_) {}
+  }
+
+  void _closeHttpClients() {
+    _closeDio(_dio);
+    _dio = null;
+    _closeDio(_ioDio);
+    _ioDio = null;
+    _ioDioProxy = null;
+    _ioDioReady = false;
+    _ioDioFuture = null;
+  }
+
+  Future<Dio> _ensureIoDio() async {
+    while (true) {
+      final proxy = await getProxy();
+      if (_ioDio != null && _ioDioReady && _ioDioProxy == proxy) {
+        return _ioDio!;
+      }
+      final pending = _ioDioFuture;
+      if (pending != null) {
+        await pending;
+        continue;
+      }
+      final open = _openIoDio();
+      _ioDioFuture = open;
+      try {
+        return await open;
+      } finally {
+        if (identical(_ioDioFuture, open)) {
+          _ioDioFuture = null;
+        }
+      }
+    }
+  }
+
+  Future<Dio> _openIoDio() async {
+    final proxy = await getProxy();
+    if (_ioDio != null && _ioDioReady && _ioDioProxy == proxy) {
+      return _ioDio!;
+    }
+    _closeDio(_ioDio);
+    final dio = Dio(
+      BaseOptions(
+        responseType: ResponseType.plain,
+        validateStatus: (status) => true,
+      ),
+    );
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () => createProxyHttpClient(proxy),
+    );
+    final cookieJar = _cookieJar ?? SingleInstanceCookieJar.instance;
+    if (cookieJar != null) {
+      dio.interceptors.add(CookieManagerSql(cookieJar));
+    }
+    _ioDio = dio;
+    _ioDioProxy = proxy;
+    _ioDioReady = true;
+    return dio;
+  }
+
+  /// Tightens a parse-probe runtime onto [scope] without reconstructing the source.
+  void bindSourceScope(JsIpcScope scope) {
+    if (_boundScope?.sourceKey != null) {
+      throw StateError('JS runtime is already bound to a source');
+    }
+    final sourceKey = scope.sourceKey;
+    if (sourceKey == null || sourceKey.isEmpty) {
+      throw ArgumentError.value(scope.sourceKey, 'sourceKey', 'must be bound');
+    }
+    _boundScope = scope;
+    final engine = _engine;
+    if (engine == null) return;
+    final defineBoundKey = engine.evaluate(
+      "(k) => { Object.defineProperty(globalThis, 'boundSourceKey', { value: k, writable: false, configurable: false, enumerable: false }); }",
+    );
+    (defineBoundKey as JSInvokable)([sourceKey]);
+    defineBoundKey.free();
   }
 
   static Uint8List? _jsInitCache;
@@ -384,12 +595,7 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       if (App.isInitialized) {
         _cookieJar ??= await SingleInstanceCookieJar.createInstance();
       }
-      _dio ??= AppDio(
-        BaseOptions(
-          responseType: ResponseType.plain,
-          validateStatus: (status) => true,
-        ),
-      );
+      _dio ??= _createAppDio();
       _closed = false;
       _engine = FlutterQjs();
       _engine!.dispatch();
@@ -413,10 +619,26 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       } else {
         var buffer = await rootBundle.load("assets/init.js");
         jsInit = buffer.buffer.asUint8List();
+        _jsInitCache = jsInit;
       }
-      _engine!.evaluate(utf8.decode(jsInit), name: "<init>");
+      JSRef.freeRecursive(
+        _engine!.evaluate(utf8.decode(jsInit), name: "<init>"),
+      );
     } catch (e, s) {
       Log.error('JS Engine', 'JS Engine Init Error:\n$e\n$s');
+      final engine = _engine;
+      _engine = null;
+      _closed = true;
+      if (engine != null) {
+        try {
+          engine.close();
+        } catch (_) {}
+        try {
+          engine.port.close();
+        } catch (_) {}
+      }
+      _closeHttpClients();
+      rethrow;
     }
   }
 
@@ -424,9 +646,13 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   Object? handleMessageForTesting(dynamic message, {JsIpcScope? scope}) =>
       _messageReceiverWithScope(message, scope);
 
-  Object? _messageReceiver(dynamic message) => _messageReceiverWithScope(message);
+  Object? _messageReceiver(dynamic message) =>
+      _messageReceiverWithScope(message);
 
-  Object? _messageReceiverWithScope(dynamic message, [JsIpcScope? scopeOverride]) {
+  Object? _messageReceiverWithScope(
+    dynamic message, [
+    JsIpcScope? scopeOverride,
+  ]) {
     try {
       if (message is Map<dynamic, dynamic>) {
         if (message["method"] == null) return null;
@@ -582,7 +808,10 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       }
       return null;
     } catch (e, s) {
-      Log.error("Failed to handle message: $message\n$e\n$s", "JsEngine");
+      Log.error(
+        "JsEngine",
+        "Failed to handle message: ${_redactJsMessage(message)}\n$e\n$s",
+      );
       rethrow;
     }
   }
@@ -597,24 +826,11 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
         headers["User-Agent"] = webUA;
       }
-      var dio = _dio;
+      var dio = _dio ??= _createAppDio();
       if (headers['http_client'] == "dart:io") {
-        dio = Dio(
-          BaseOptions(
-            responseType: ResponseType.plain,
-            validateStatus: (status) => true,
-          ),
-        );
-        var proxy = await getProxy();
-        dio.httpClientAdapter = IOHttpClientAdapter(
-          createHttpClient: () => createProxyHttpClient(proxy),
-        );
-        dio.interceptors.add(
-          CookieManagerSql(SingleInstanceCookieJar.instance!),
-        );
-        dio.interceptors.add(LogInterceptor());
+        dio = await _ensureIoDio();
       }
-      response = await dio!.request(
+      response = await dio.request(
         req["url"],
         data: req["data"],
         options: Options(
@@ -627,7 +843,7 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
         ),
       );
     } catch (e) {
-      error = e.toString();
+      error = _redactHttpError(e);
     }
 
     Map<String, String> headers = {};
@@ -657,10 +873,102 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
     if (identical(_cache, this)) {
       _cache = null;
     }
+    _isolatedEngines.remove(this);
     _closed = true;
-    _engine?.close();
-    _engine?.port.close();
+    disposeLoadingDialogs();
+    _closeHttpClients();
+    final engine = _engine;
+    _engine = null;
+    if (engine == null) {
+      return;
+    }
+    try {
+      engine.close();
+    } catch (e) {
+      // flutter_qjs destroys leftover Dart-held JS refs, then reports them.
+      // Source callbacks stay reachable until GC, so close must still finish.
+      Log.warning(
+        'JS Engine',
+        'Closed JS runtime with leftover references: $e',
+      );
+    }
+    try {
+      engine.port.close();
+    } catch (_) {}
   }
+}
+
+const _sensitiveJsLogKeys = {
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'cookies',
+  'set-cookie',
+  'set-cookie2',
+  'password',
+  'passwd',
+  'pwd',
+  'token',
+  'access_token',
+  'refresh_token',
+  'secret',
+  'api_key',
+  'apikey',
+  'session',
+  'credential',
+  'credentials',
+};
+
+bool _isSensitiveJsLogKey(Object? key) {
+  if (key is! String) return false;
+  final lower = key.toLowerCase();
+  return _sensitiveJsLogKeys.contains(lower) ||
+      lower.contains('token') ||
+      lower.contains('password') ||
+      lower.contains('secret') ||
+      lower.contains('cookie') ||
+      lower.contains('authorization');
+}
+
+Object? _redactJsLogValue(Object? value) {
+  if (value is Map) {
+    return {
+      for (final entry in value.entries)
+        entry.key: _isSensitiveJsLogKey(entry.key)
+            ? '********'
+            : _redactJsLogValue(entry.value),
+    };
+  }
+  if (value is List) {
+    return [for (final item in value) _redactJsLogValue(item)];
+  }
+  if (value is String) {
+    final parsed = Uri.tryParse(value);
+    if (parsed != null &&
+        (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+        parsed.host.isNotEmpty) {
+      return MyLogInterceptor.safeUrl(value);
+    }
+    return value;
+  }
+  return value;
+}
+
+String _redactJsMessage(Object? message) {
+  try {
+    return _redactJsLogValue(message).toString();
+  } catch (_) {
+    return '<unprintable js message>';
+  }
+}
+
+String _redactHttpError(Object error) {
+  if (error is DioException) {
+    final url = MyLogInterceptor.safeUrl(error.requestOptions.uri.toString());
+    final detail = error.message ?? error.error?.toString() ?? error.type.name;
+    return '${error.type.name} $url: $detail';
+  }
+  return error.toString();
 }
 
 mixin class _JSEngineApi {

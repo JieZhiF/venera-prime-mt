@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import "package:flutter/material.dart";
 import "package:venera/foundation/search_history.dart";
 import "package:venera/utils/search_options.dart";
@@ -230,10 +231,11 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
 
   @override
   Widget build(BuildContext context) {
-    if (error != null && error!.startsWith("CloudflareException")) {
-      error = "Cloudflare verification required".tl;
-    }
     super.build(context);
+    final displayError =
+        error != null && error!.startsWith("CloudflareException")
+        ? "Cloudflare verification required".tl
+        : error;
     return InkWell(
       onTap: () {
         context.to(
@@ -280,7 +282,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
                 ),
               ),
             )
-          else if (error != null || comics == null || comics!.isEmpty)
+          else if (displayError != null || comics == null || comics!.isEmpty)
             SizedBox(
               height: _kComicHeight,
               child: Column(
@@ -291,7 +293,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          error ?? "No search results found".tl,
+                          displayError ?? "No search results found".tl,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

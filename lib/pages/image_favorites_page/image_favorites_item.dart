@@ -22,13 +22,25 @@ class _ImageFavoritesItem extends StatefulWidget {
 class _ImageFavoritesItemState extends State<_ImageFavoritesItem> {
   final _scrollController = ScrollController();
 
+  late List<ImageFavorite> imageFavorites;
+
+  @override
+  void initState() {
+    super.initState();
+    imageFavorites = widget.imageFavoritesComic.images.toList();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ImageFavoritesItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    imageFavorites = widget.imageFavoritesComic.images.toList();
+  }
+
   @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
   }
-
-  late final imageFavorites = widget.imageFavoritesComic.images.toList();
 
   void goComicInfo(ImageFavoritesComic comic) {
     App.mainNavigatorKey?.currentContext?.to(
@@ -105,6 +117,7 @@ class _ImageFavoritesItemState extends State<_ImageFavoritesItem> {
         icon: Icons.read_more,
         text: 'Photo View'.tl,
         onClick: () {
+          if (widget.imageFavoritesComic.images.isEmpty) return;
           goPhotoView(widget.imageFavoritesComic.images.first);
         },
       ),
@@ -258,9 +271,8 @@ class _ImageFavoritesItemState extends State<_ImageFavoritesItem> {
 
   Widget buildBottom() {
     var enableTranslate = App.locale.languageCode == 'zh';
-    String time = DateFormat(
-      'yyyy-MM-dd',
-    ).format(widget.imageFavoritesComic.time);
+    String time = DateFormat('yyyy-MM-dd')
+        .format(widget.imageFavoritesComic.time);
     List<String> tags = [];
     for (var tag in widget.imageFavoritesComic.tags) {
       var text = enableTranslate ? tag.translateTagsToCN : tag;
@@ -273,7 +285,8 @@ class _ImageFavoritesItemState extends State<_ImageFavoritesItem> {
       }
     }
     var comicSource = ComicSource.find(widget.imageFavoritesComic.sourceKey);
-    final sourceLabel = comicSource?.name ??
+    final sourceLabel =
+        comicSource?.name ??
         (ComicSourceManager().isInitializing ? null : "Unknown".tl);
     return Row(
       children: [

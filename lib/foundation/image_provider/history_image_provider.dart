@@ -1,10 +1,12 @@
 import 'dart:async' show Future, unawaited;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/local.dart';
 import 'package:venera/network/images.dart';
 import 'package:venera/utils/data_sync.dart';
+
 import '../history.dart';
 import 'base_image_provider.dart';
 import 'history_image_provider.dart' as image_provider;
@@ -25,7 +27,9 @@ class HistoryImageProvider
   // Refreshing every visible history item on every rebuild would create a
   // burst of source requests. Keep a process-local refresh timestamp instead.
   static final _sourceRefreshAt = <String, DateTime>{};
+  static final _sourceRefreshInFlight = <String>{};
   static const _sourceRefreshInterval = Duration(hours: 6);
+  static const _maxSourceRefreshEntries = 256;
 
   Future<Uint8List> _loadThumbnail(String url, chunkEvents, checkStop) async {
     await for (var progress in ImageDownloader.loadThumbnail(
@@ -62,18 +66,36 @@ class HistoryImageProvider
   }
 
   @visibleForTesting
-  static void clearRefreshCacheForTesting() => _sourceRefreshAt.clear();
+  static void clearRefreshCacheForTesting() {
+    _sourceRefreshAt.clear();
+    _sourceRefreshInFlight.clear();
+  }
+
+  @visibleForTesting
+  static int get refreshCacheSizeForTesting => _sourceRefreshAt.length;
+
+  @visibleForTesting
+  static void rememberRefreshForTesting(String key) =>
+      _rememberSuccessfulRefresh(key);
+
+  static void _rememberSuccessfulRefresh(String key) {
+    _sourceRefreshAt.remove(key);
+    _sourceRefreshAt[key] = DateTime.now();
+    while (_sourceRefreshAt.length > _maxSourceRefreshEntries) {
+      _sourceRefreshAt.remove(_sourceRefreshAt.keys.first);
+    }
+  }
 
   String get _refreshKey => '${history.type.value}:${history.id}';
 
   Future<String> _refreshCoverFromSource() => DataSync.runBatched(() async {
     var comicSource =
         history.type.comicSource ?? (throw "Comic source not found.");
-    _sourceRefreshAt[_refreshKey] = DateTime.now();
     final comic = await comicSource.loadComicInfo!(history.id);
     if (comic.error) {
       throw comic.errorMessage ?? "Failed to load comic info";
     }
+    _rememberSuccessfulRefresh(_refreshKey);
     final title = comic.data.title;
     final subtitle = comic.data.subTitle ?? '';
     final cover = comic.data.cover;
@@ -98,9 +120,15 @@ class HistoryImageProvider
         now.difference(lastRefresh) < _sourceRefreshInterval) {
       return;
     }
-    _sourceRefreshAt[_refreshKey] = now;
+    if (!_sourceRefreshInFlight.add(_refreshKey)) {
+      return;
+    }
     unawaited(
-      _refreshCoverFromSource().then<void>((_) {}, onError: (_, __) {}),
+      _refreshCoverFromSource()
+          .then<void>((_) {}, onError: (_, __) {})
+          .whenComplete(() {
+            _sourceRefreshInFlight.remove(_refreshKey);
+          }),
     );
   }
 

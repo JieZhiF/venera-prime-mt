@@ -1,10 +1,7 @@
 part of 'comic_page.dart';
 
 class _CommentsPart extends StatefulWidget {
-  const _CommentsPart({
-    required this.comments,
-    required this.showMore,
-  });
+  const _CommentsPart({required this.comments, required this.showMore});
 
   final List<Comment> comments;
 
@@ -21,7 +18,7 @@ class _CommentsPartState extends State<_CommentsPart> {
 
   @override
   void initState() {
-    comments = widget.comments.where((c) => !_shouldBlockComment(c)).toList();
+    comments = widget.comments.where((c) => !shouldBlockComment(c)).toList();
     super.initState();
   }
 
@@ -97,9 +94,7 @@ class _CommentsPartState extends State<_CommentsPart> {
             ],
           ),
         ),
-        const SliverToBoxAdapter(
-          child: Divider(),
-        ),
+        const SliverToBoxAdapter(child: Divider()),
       ],
     );
   }

@@ -91,10 +91,7 @@ class SettingsSearchScope extends InheritedWidget {
 }
 
 class FuzzyMatchResult {
-  const FuzzyMatchResult({
-    required this.score,
-    required this.matchedIndices,
-  });
+  const FuzzyMatchResult({required this.score, required this.matchedIndices});
 
   final int score;
   final Set<int> matchedIndices;
@@ -224,12 +221,11 @@ FuzzyMatchResult? _matchSingleToken(String lowerText, String token) {
     if (ti < token.length) break;
     final span = matched.last - matched.first + 1;
     final gapPenalty = (span - token.length) * 8;
-    final score = (400 +
-            consecutive * 35 +
-            boundaryHits * 15 -
-            gapPenalty -
-            start)
-        .clamp(1, 900);
+    final score =
+        (400 + consecutive * 35 + boundaryHits * 15 - gapPenalty - start).clamp(
+          1,
+          900,
+        );
     if (best == null || score > best.score) {
       best = FuzzyMatchResult(score: score, matchedIndices: matched.toSet());
     }
@@ -940,6 +936,12 @@ final List<SettingsSearchEntry> kSettingsSearchEntries = [
   const SettingsSearchEntry(
     categoryIndex: 4,
     categoryKey: "APP",
+    titleKey: "Clean import leftovers and temp files",
+    keywords: ["clean", "import", "temp", "leftover", "清理导入残留", "临时文件"],
+  ),
+  const SettingsSearchEntry(
+    categoryIndex: 4,
+    categoryKey: "APP",
     titleKey: "Refresh local library",
     keywords: ["refresh", "local", "library", "刷新本地书库"],
   ),
@@ -1084,7 +1086,15 @@ final List<SettingsSearchEntry> kSettingsSearchEntries = [
     categoryIndex: 5,
     categoryKey: "Network",
     titleKey: "External Storage (SAF) Download Mode",
-    keywords: ["saf", "download mode", "direct", "staging", "外置模式", "下载模式", "缓存搬运"],
+    keywords: [
+      "saf",
+      "download mode",
+      "direct",
+      "staging",
+      "外置模式",
+      "下载模式",
+      "缓存搬运",
+    ],
     isVisible: () => App.isAndroid,
   ),
   SettingsSearchEntry(
@@ -1145,8 +1155,7 @@ final List<SettingsSearchEntry> kSettingsSearchEntries = [
     categoryIndex: 7,
     categoryKey: "Debug",
     titleKey: "Record Network success logs",
-    subtitleKey:
-        "Log HTTP requests and <400 responses (1 MB cap). Errors are always logged to errors.txt (4 MB cap).",
+    subtitleKey: "Log HTTP requests and <400 responses (1 MB cap). Errors are always logged to errors.txt (4 MB cap).",
     keywords: ["log", "network", "http", "网络日志"],
   ),
   const SettingsSearchEntry(
@@ -1165,7 +1174,7 @@ final List<SettingsSearchEntry> kSettingsSearchEntries = [
     categoryIndex: 7,
     categoryKey: "Debug",
     titleKey: "Ignore Certificate Errors",
-    keywords: ["ssl", "tls", "certificate", "https", "证书错误"],
+    keywords: ["ssl", "tls", "certificate", "https", "证书错误", "证书校验"],
   ),
   const SettingsSearchEntry(
     categoryIndex: 7,
@@ -1190,6 +1199,12 @@ final List<SettingsSearchEntry> kSettingsSearchEntries = [
     categoryKey: "Debug",
     titleKey: "Clean staging cache",
     keywords: ["saf", "staging", "cache", "clean", "清理暂存缓存", "缓存清理"],
+  ),
+  const SettingsSearchEntry(
+    categoryIndex: 7,
+    categoryKey: "Debug",
+    titleKey: "Logs, Memory & Cache",
+    keywords: ["logs", "memory", "cache", "日志", "内存", "缓存"],
   ),
 ];
 

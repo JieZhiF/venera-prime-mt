@@ -133,13 +133,15 @@ Future<InitializationFailure?> init({bool waitForFirstFrame = true}) async {
   if (App.isWindows) {
     // Report to the monitor thread that the app is running
     // https://github.com/venera-app/venera/issues/343
-    Timer.periodic(const Duration(seconds: 1), (_) {
+    _windowsHeartbeatTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       const methodChannel = MethodChannel('venera/method_channel');
       methodChannel.invokeMethod("heartBeat");
     });
   }
   return null;
 }
+
+Timer? _windowsHeartbeatTimer;
 
 var _comicSourcesInitialization = RetryableInitialization();
 final _safInitialization = RetryableInitialization();

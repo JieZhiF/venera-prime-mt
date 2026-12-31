@@ -123,7 +123,7 @@ class NaviPaneState extends State<NaviPane>
       listener(index);
     }
     if (widget.observer.routes.length > 1) {
-      widget.navigatorKey.currentState!.popUntil((route) => route.isFirst);
+      widget.navigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
     if (currentPage == index) {
       return;
@@ -207,8 +207,9 @@ class NaviPaneState extends State<NaviPane>
         : EdgeInsets.zero;
     return _NaviPopScope(
       action: () {
-        if (App.mainNavigatorKey!.currentState!.canPop()) {
-          App.mainNavigatorKey!.currentState!.maybePop();
+        final navigator = App.mainNavigatorKey?.currentState;
+        if (navigator != null && navigator.canPop()) {
+          navigator.maybePop();
         } else {
           SystemNavigator.pop();
         }
@@ -450,7 +451,17 @@ class _SideNaviWidget extends StatelessWidget {
         ),
         child: showTitle
             ? Row(
-                children: [icon, const SizedBox(width: 12), Text(entry.label)],
+                children: [
+                  icon,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      entry.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               )
             : Align(alignment: Alignment.centerLeft, child: icon),
       ),
@@ -481,7 +492,17 @@ class _PaneActionWidget extends StatelessWidget {
         height: 48,
         child: showTitle
             ? Row(
-                children: [icon, const SizedBox(width: 12), Text(entry.label)],
+                children: [
+                  icon,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      entry.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               )
             : Align(alignment: Alignment.centerLeft, child: icon),
       ),
@@ -612,7 +633,13 @@ class NaviObserver extends NavigatorObserver implements Listenable {
 
   @override
   void didPop(Route route, Route? previousRoute) {
-    routes.removeLast();
+    if (routes.isNotEmpty) {
+      if (routes.last == route) {
+        routes.removeLast();
+      } else {
+        routes.remove(route);
+      }
+    }
     notifyListeners();
   }
 
@@ -650,13 +677,13 @@ class NaviObserver extends NavigatorObserver implements Listenable {
   }
 
   void notifyListeners() {
-    for (var listener in listeners) {
+    for (var listener in List<VoidCallback>.of(listeners)) {
       listener();
     }
   }
 }
 
-class _NaviPopScope extends StatelessWidget {
+class _NaviPopScope extends StatefulWidget {
   const _NaviPopScope({
     required this.child,
     this.popGesture = false,
@@ -667,12 +694,17 @@ class _NaviPopScope extends StatelessWidget {
   final bool popGesture;
   final VoidCallback action;
 
-  static bool panStartAtEdge = false;
+  @override
+  State<_NaviPopScope> createState() => _NaviPopScopeState();
+}
+
+class _NaviPopScopeState extends State<_NaviPopScope> {
+  bool panStartAtEdge = false;
 
   @override
   Widget build(BuildContext context) {
-    Widget res = child;
-    if (popGesture) {
+    Widget res = widget.child;
+    if (widget.popGesture) {
       res = GestureDetector(
         onPanStart: (details) {
           if (details.globalPosition.dx < 64) {
@@ -683,7 +715,7 @@ class _NaviPopScope extends StatelessWidget {
           if (details.velocity.pixelsPerSecond.dx < 0 ||
               details.velocity.pixelsPerSecond.dx > 0) {
             if (panStartAtEdge) {
-              action();
+              widget.action();
             }
           }
           panStartAtEdge = false;

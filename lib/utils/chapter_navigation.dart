@@ -144,15 +144,16 @@ class ChapterNavigation {
       '${uri.path}/',
       uri.path.replaceFirst(RegExp(r'/+$'), ''),
     }) {
-      final cached = NetworkCacheManager().getCache(uri.replace(path: path));
-      if (cached == null) continue;
-      final data = cached.data;
-      final body = data is String
-          ? data
-          : data is List<int>
-          ? utf8.decode(data, allowMalformed: true)
-          : null;
-      if (body != null) {
+      for (final cached in NetworkCacheManager().cachesForUri(
+        uri.replace(path: path),
+      )) {
+        final data = cached.data;
+        final body = data is String
+            ? data
+            : data is List<int>
+            ? utf8.decode(data, allowMalformed: true)
+            : null;
+        if (body == null) continue;
         final result = fromHtml(body, chapters, current);
         if (result != null) return result;
       }

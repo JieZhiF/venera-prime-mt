@@ -42,13 +42,10 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     if (mode == null || mode == 'none') return null;
     final intensity =
         (appdata.settings.getReaderSetting(
-                  context.reader.cid,
-                  context.reader.type.sourceKey,
-                  'readerNightModeIntensity',
-                )
-                as num?)
-            ?.toDouble()
-            .clamp(0.0, 0.8) ??
+          context.reader.cid,
+          context.reader.type.sourceKey,
+          'readerNightModeIntensity',
+        ) as num?)?.toDouble().clamp(0.0, 0.8) ??
         0.25;
     final color = switch (mode) {
       'warm' => Colors.orange,
@@ -130,7 +127,10 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       }
     });
     super.initState();
-    _dragListenerTimer = Timer(const Duration(milliseconds: 200), addDragListener);
+    _dragListenerTimer = Timer(
+      const Duration(milliseconds: 200),
+      addDragListener,
+    );
   }
 
   bool _orientationInitialized = false;
@@ -492,9 +492,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
             } else {
               // 避免多章节漫画源的章节顺序发生变化, 如果情况比较多, 做一个以eid为准更新ep的功能
               showToast(
-                message:
-                    "The chapter order of the comic may have changed, temporarily not supported for collection"
-                        .tl,
+                message: "The chapter order of the comic may have changed, temporarily not supported for collection"
+                    .tl,
                 context: context,
               );
               return;
@@ -808,21 +807,18 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
 
   void setAppearanceSetting(String key, dynamic value) {
     final reader = context.reader;
-    if (appdata.settings.isComicSpecificSettingsEnabled(
+    final specific = appdata.settings.isComicSpecificSettingsEnabled(
       reader.cid,
       reader.type.sourceKey,
-    )) {
-      appdata.settings.setReaderSetting(
-        reader.cid,
-        reader.type.sourceKey,
-        key,
-        value,
-      );
-    } else if (appdata.settings.isDeviceSpecificSettingsEnabled()) {
-      appdata.settings.setDeviceReaderSetting(key, value);
-    } else {
-      appdata.settings[key] = value;
-    }
+    );
+    appdata.settings.writeScopedReaderSetting(
+      key,
+      value,
+      comicId: specific ? reader.cid : null,
+      sourceKey: specific ? reader.type.sourceKey : null,
+      useDeviceSettings:
+          !specific && appdata.settings.isDeviceSpecificSettingsEnabled(),
+    );
   }
 
   Widget buildPageMargin() {
@@ -1171,6 +1167,10 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           needsSelection = true;
         }
       }
+    } else if (imageViewController is _WaterfallModeState) {
+      // Waterfall can show images from more than one retained chapter, so the
+      // tapped image is chosen explicitly instead of using reader.page.
+      needsSelection = true;
     } else if (imageViewController is _ContinuousModeState) {
       needsSelection = false;
       singleImageIndex = reader.page - 1;
@@ -1187,7 +1187,11 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       if (imageKey == null) {
         return null;
       }
-      return reader.images!.indexOf(imageKey);
+      final index = reader.images?.indexOf(imageKey) ?? -1;
+      if (index < 0) {
+        return null;
+      }
+      return index;
     }
   }
 
@@ -1195,7 +1199,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   /// Returns (imageIndex, imageData) or null if cancelled.
   Future<(int, Uint8List)?> selectImageToData() async {
     var i = await selectImage();
-    if (i == null) {
+    if (i == null || i < 0) {
       return null;
     }
     var imageKey = context.reader.images![i];
@@ -1281,14 +1285,16 @@ class _BatteryWidgetState extends State<_BatteryWidget> {
             timer.cancel();
             return;
           }
-          _battery.batteryLevel.then((level) {
-            if (!mounted) return;
-            if (_batteryLevel != level) {
-              setState(() {
-                _batteryLevel = level;
-              });
-            }
-          }).catchError((_) {});
+          _battery.batteryLevel
+              .then((level) {
+                if (!mounted) return;
+                if (_batteryLevel != level) {
+                  setState(() {
+                    _batteryLevel = level;
+                  });
+                }
+              })
+              .catchError((_) {});
         });
       }
     } catch (_) {

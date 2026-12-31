@@ -14,6 +14,11 @@ you can restore the local database by scanning the current local path.
 - The app scans the current local storage path and rebuilds entries.
 - It does not copy files or add favorites.
 - Duplicates (same title or directory) are skipped.
+- Import backup directories created during colliding copy-imports (marked with
+  `.venera_import_backup`, or legacy `<base>_old` / `<base>_old(<n>)` folders
+  whose `<base>` sibling directory exists) are skipped during scanning and
+  listed separately under **Import backup folders** in Cleanup (excluded from
+  rescanning; delete only after confirming the library is intact).
 
 Make sure the local storage path in Settings points to the folder that contains
 the downloaded comics before running this.

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
+import 'package:venera/foundation/log.dart';
 import 'package:venera/utils/ext.dart';
 
 String? _cachedProxy;
@@ -33,6 +34,11 @@ Future<String?> _getProxy() async {
     final proxy = _normalizeProxy(configuredProxy);
     if (proxy != null) return proxy;
     // Invalid persisted proxy settings must not prevent normal networking.
+    Log.warning(
+      'Network',
+      'Unsupported or invalid proxy "${_safeProxyLabel(configuredProxy)}"; '
+          'connecting directly.',
+    );
     return null;
   }
 
@@ -47,7 +53,29 @@ Future<String?> _getProxy() async {
   } else {
     res = "No Proxy";
   }
-  return normalizeSystemProxy(res);
+  final proxy = normalizeSystemProxy(res);
+  if (proxy == null &&
+      res.trim().isNotEmpty &&
+      res != 'No Proxy' &&
+      res.removeAllBlank.toLowerCase() != 'direct') {
+    Log.warning(
+      'Network',
+      'Unsupported or invalid system proxy "${_safeProxyLabel(res)}"; '
+          'connecting directly.',
+    );
+  }
+  return proxy;
+}
+
+String _safeProxyLabel(String value) {
+  try {
+    final uri = Uri.tryParse(value.contains('://') ? value : 'http://$value');
+    if (uri == null) return '<invalid proxy>';
+    if (uri.userInfo.isEmpty) return value;
+    return uri.replace(userInfo: '***').toString();
+  } catch (_) {
+    return '<invalid proxy>';
+  }
 }
 
 /// WinHTTP may return either HOST:PORT or a per-protocol assignment list.

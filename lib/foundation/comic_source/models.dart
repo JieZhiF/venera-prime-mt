@@ -198,7 +198,7 @@ class ComicDetails with HistoryMixin {
 
   ComicDetails.fromJson(Map<String, dynamic> json)
       : title = json["title"],
-        subTitle = json["subtitle"],
+        subTitle = json["subtitle"] ?? json["subTitle"],
         cover = json["cover"],
         description = json["description"],
         tags = _generateMap(json["tags"]),
@@ -213,7 +213,7 @@ class ComicDetails with HistoryMixin {
         subId = json["subId"],
         likesCount = json["likesCount"],
         isLiked = json["isLiked"],
-        commentCount = json["commentCount"],
+        commentCount = json["commentCount"] ?? json["commentsCount"],
         uploader = json["uploader"],
         uploadTime = json["uploadTime"],
         updateTime = json["updateTime"],
@@ -227,6 +227,7 @@ class ComicDetails with HistoryMixin {
   Map<String, dynamic> toJson() {
     return {
       "title": title,
+      "subtitle": subTitle,
       "subTitle": subTitle,
       "cover": cover,
       "description": description,
@@ -240,11 +241,14 @@ class ComicDetails with HistoryMixin {
       "subId": subId,
       "isLiked": isLiked,
       "likesCount": likesCount,
+      "commentCount": commentCount,
       "commentsCount": commentCount,
       "uploader": uploader,
       "uploadTime": uploadTime,
       "updateTime": updateTime,
       "url": url,
+      "stars": stars,
+      "maxPage": maxPage,
     };
   }
 
@@ -421,7 +425,7 @@ class ComicChapters {
   /// Get total number of chapters
   int get length {
     return isGrouped
-        ? _groupedChapters!.values.map((e) => e.length).reduce((a, b) => a + b)
+        ? _groupedChapters!.values.fold<int>(0, (total, group) => total + group.length)
         : _chapters!.length;
   }
 
@@ -505,18 +509,22 @@ class PageJumpTarget {
       }
     } else if (value is String) {
       // old version string encoding. search: `search:keyword`, category: `category:keyword` or `category:keyword@param`
-      var segments = value.split(":");
-      var page = segments[0];
+      final separator = value.indexOf(':');
+      if (separator < 0) {
+        return PageJumpTarget(sourceKey, value, null);
+      }
+      var page = value.substring(0, separator);
+      var rest = value.substring(separator + 1);
       if (page == "search") {
         return PageJumpTarget(
           sourceKey,
           "search",
           {
-            "text": segments[1],
+            "text": rest,
           },
         );
       } else if (page == "category") {
-        var c = segments[1];
+        var c = rest;
         if (c.contains('@')) {
           var parts = c.split('@');
           return PageJumpTarget(
@@ -524,7 +532,7 @@ class PageJumpTarget {
             "category",
             {
               "category": parts[0],
-              "param": parts[1],
+              "param": parts.length > 1 ? parts.sublist(1).join('@') : null,
             },
           );
         } else {

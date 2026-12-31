@@ -23,7 +23,8 @@ String _resolvedSourceKeyForComic(Comic comic) => resolveSourceKeyForComicType(
   fallbackSourceKey: comic.sourceKey,
 );
 
-ImageProvider? comicCoverImageProvider(Comic comic) => _findImageProvider(comic);
+ImageProvider? comicCoverImageProvider(Comic comic) =>
+    _findImageProvider(comic);
 
 ImageProvider? _findImageProvider(Comic comic) {
   ImageProvider image;
@@ -216,9 +217,9 @@ class ComicTile extends StatelessWidget {
     var history = appdata.settings['showHistoryStatusOnTile']
         ? HistoryManager().find(comic.id, comicType)
         : null;
-    if (history?.page == 0) {
-      history!.page = 1;
-    }
+    final historyPage = history == null
+        ? 0
+        : (history.page == 0 ? 1 : history.page);
 
     if (!isFavorite && history == null) {
       return child;
@@ -255,7 +256,7 @@ class ComicTile extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: CustomPaint(
                       painter: _ReadingHistoryPainter(
-                        history.page,
+                        historyPage,
                         history.maxPage,
                       ),
                     ),
@@ -332,12 +333,10 @@ class ComicTile extends StatelessWidget {
                     tags: comic.tags,
                     maxLines: 2,
                     enableTranslate:
-                        ComicSource.find(
-                          _resolvedSourceKeyForComic(comic),
-                        )?.enableTagsTranslate ??
-                        ComicSource.fromIntKey(
-                          comicTypeForComic(comic).value,
-                        )?.enableTagsTranslate ??
+                        ComicSource.find(_resolvedSourceKeyForComic(comic))
+                            ?.enableTagsTranslate ??
+                        ComicSource.fromIntKey(comicTypeForComic(comic).value)
+                            ?.enableTagsTranslate ??
                         false,
                     rating: comic.stars,
                   ),
@@ -659,7 +658,9 @@ class _ComicDescription extends StatelessWidget {
       child: Center(
         widthFactor: 1,
         child: Text(
-          (enableTranslate ? TagsTranslation.translateTag(s) : s.split(':').last)
+          (enableTranslate
+                  ? TagsTranslation.translateTag(s)
+                  : s.split(':').last)
               .displayText,
           style: const TextStyle(fontSize: 12),
           softWrap: true,
@@ -890,7 +891,7 @@ class _ComicDescription extends StatelessWidget {
                 ],
               ),
             ),
-            if (badge != null)
+            if (badge != null && badge!.isNotEmpty)
               Container(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
                 decoration: BoxDecoration(
@@ -936,6 +937,7 @@ class _ReadingHistoryPainter extends CustomPainter {
           (size.height - textPainter.height) / 2,
         ),
       );
+      textPainter.dispose();
     } else if (page == maxPage) {
       // 在中央绘制勾
       final paint = Paint()
@@ -978,6 +980,8 @@ class _ReadingHistoryPainter extends CustomPainter {
           size.height - textPainter2.height,
         ),
       );
+      textPainter.dispose();
+      textPainter2.dispose();
     }
   }
 
@@ -1193,9 +1197,8 @@ class _SliverGridComics extends StatelessWidget {
           duration: const Duration(milliseconds: 150),
           decoration: BoxDecoration(
             color: isSelected
-                ? Theme.of(
-                    context,
-                  ).colorScheme.secondaryContainer.toOpacity(0.72)
+                ? Theme.of(context).colorScheme.secondaryContainer
+                      .toOpacity(0.72)
                 : null,
             borderRadius: BorderRadius.circular(12),
           ),
@@ -1204,7 +1207,11 @@ class _SliverGridComics extends StatelessWidget {
         );
         return itemWrapper?.call(comics[index], selectedTile) ?? selectedTile;
       }, childCount: comics.length),
-      gridDelegate: SliverGridDelegateWithComics(extraBriefHeight: comics.isNotEmpty && comics.first is FavoriteItem ? MediaQuery.textScalerOf(context).scale(20) : 0),
+      gridDelegate: SliverGridDelegateWithComics(
+        extraBriefHeight: comics.isNotEmpty && comics.first is FavoriteItem
+            ? MediaQuery.textScalerOf(context).scale(20)
+            : 0,
+      ),
     );
   }
 }
@@ -1285,6 +1292,12 @@ class ComicListState extends State<ComicList> {
 
   String? _nextUrl;
 
+  final Set<String> _seenCursors = {};
+
+  int _generation = 0;
+
+  bool _loadScheduled = false;
+
   late bool enablePageStorage = widget.enablePageStorage;
 
   Map<String, dynamic> get state => {
@@ -1318,14 +1331,29 @@ class ComicListState extends State<ComicList> {
   }
 
   void refresh() {
+    _generation++;
     _data.clear();
     _page = 1;
     _maxPage = null;
     _error = null;
     _nextUrl = null;
+    _seenCursors.clear();
     _loading.clear();
     storeState();
     setState(() {});
+    _scheduleEnsureLoaded();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleEnsureLoaded();
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    super.dispose();
   }
 
   @override
@@ -1333,6 +1361,38 @@ class ComicListState extends State<ComicList> {
     super.didChangeDependencies();
     restoreState(PageStorage.of(context).readState(context));
     widget.refreshHandlerCallback?.call(refresh);
+    _scheduleEnsureLoaded();
+  }
+
+  void _scheduleEnsureLoaded() {
+    if (_loadScheduled) return;
+    _loadScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadScheduled = false;
+      if (!mounted) return;
+      _ensureLoaded();
+    });
+  }
+
+  void _ensureLoaded() {
+    if (_error != null) return;
+    final type = appdata.settings['comicListDisplayMode'];
+    if (type == 'paging') {
+      if (_data[_page] == null) {
+        _loadPage(_page);
+      }
+    } else if (_data[1] == null) {
+      _loadPage(1);
+    }
+  }
+
+  void _scheduleLoadNextIfNeeded() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_error == null && (_maxPage == null || _data.length < _maxPage!)) {
+        _loadPage(_data.length + 1);
+      }
+    });
   }
 
   void remove(Comic c) {
@@ -1356,6 +1416,7 @@ class ComicListState extends State<ComicList> {
                     _error = null;
                     _page--;
                   });
+                  _scheduleEnsureLoaded();
                 }
               : null,
           child: Text("Back".tl),
@@ -1404,6 +1465,7 @@ class ComicListState extends State<ComicList> {
                                   _error = null;
                                   _page = page;
                                 });
+                                _scheduleEnsureLoaded();
                               }
                             },
                             child: Text("Jump".tl),
@@ -1431,6 +1493,7 @@ class ComicListState extends State<ComicList> {
                     _error = null;
                     _page++;
                   });
+                  _scheduleEnsureLoaded();
                 }
               : null,
           child: Text("Next".tl),
@@ -1455,11 +1518,12 @@ class ComicListState extends State<ComicList> {
     if (_data[page] != null || _loading[page] == true) {
       return;
     }
+    final generation = _generation;
     _loading[page] = true;
     try {
       if (widget.loadPage != null) {
         var res = await widget.loadPage!(page);
-        if (!mounted) return;
+        if (!mounted || generation != _generation) return;
         if (res.success) {
           if (res.data.isEmpty) {
             setState(() {
@@ -1482,13 +1546,14 @@ class ComicListState extends State<ComicList> {
       } else {
         try {
           while (_data[page] == null) {
-            await _fetchNext();
+            await _fetchNext(generation);
+            if (!mounted || generation != _generation) return;
           }
-          if (mounted) {
+          if (mounted && generation == _generation) {
             setState(() {});
           }
         } catch (e) {
-          if (mounted) {
+          if (mounted && generation == _generation) {
             setState(() {
               _error = formatUserError(e);
             });
@@ -1496,18 +1561,34 @@ class ComicListState extends State<ComicList> {
         }
       }
     } finally {
-      _loading[page] = false;
-      storeState();
+      if (generation == _generation) {
+        _loading[page] = false;
+        storeState();
+      }
     }
   }
 
-  Future<void> _fetchNext() async {
-    var res = await widget.loadNext!(_nextUrl);
+  Future<void> _fetchNext(int generation) async {
+    final previous = _nextUrl;
+    var res = await widget.loadNext!(previous);
+    if (!mounted || generation != _generation) return;
+    if (res.error) {
+      throw res.errorMessage ?? "Unknown error".tl;
+    }
+    final next = res.subData;
+    if (next != null && next is! String) {
+      throw StateError('Invalid comic list cursor');
+    }
+    if (next != null && _seenCursors.contains(next)) {
+      throw StateError('Comic list cursor did not advance');
+    }
     _data[_data.length + 1] = res.data;
-    if (res.subData == null) {
+    if (next == null) {
       _maxPage = _data.length;
+      _nextUrl = null;
     } else {
-      _nextUrl = res.subData;
+      _nextUrl = next as String;
+      _seenCursors.add(_nextUrl!);
     }
   }
 
@@ -1531,6 +1612,7 @@ class ComicListState extends State<ComicList> {
                 setState(() {
                   _error = null;
                 });
+                _scheduleEnsureLoaded();
               },
             ),
           ),
@@ -1538,7 +1620,7 @@ class ComicListState extends State<ComicList> {
       );
     }
     if (_data[_page] == null) {
-      _loadPage(_page);
+      _scheduleEnsureLoaded();
       return Column(
         children: [
           if (widget.errorLeading != null) widget.errorLeading!,
@@ -1577,6 +1659,7 @@ class ComicListState extends State<ComicList> {
                 setState(() {
                   _error = null;
                 });
+                _scheduleEnsureLoaded();
               },
             ),
           ),
@@ -1584,7 +1667,7 @@ class ComicListState extends State<ComicList> {
       );
     }
     if (_data[1] == null) {
-      _loadPage(1);
+      _scheduleEnsureLoaded();
       return Column(
         children: [
           if (widget.errorLeading != null) widget.errorLeading!,
@@ -1600,12 +1683,7 @@ class ComicListState extends State<ComicList> {
         SliverGridComics(
           comics: _data.values.expand((element) => element).toList(),
           menuBuilder: widget.menuBuilder,
-          onLastItemBuild: () {
-            if (_error == null &&
-                (_maxPage == null || _data.length < _maxPage!)) {
-              _loadPage(_data.length + 1);
-            }
-          },
+          onLastItemBuild: _scheduleLoadNextIfNeeded,
         ),
         if (_error != null)
           SliverToBoxAdapter(
@@ -1625,6 +1703,7 @@ class ComicListState extends State<ComicList> {
                       setState(() {
                         _error = null;
                       });
+                      _scheduleEnsureLoaded();
                     },
                     child: Text("Retry".tl),
                   ),
@@ -1814,14 +1893,9 @@ class _RatingWidgetState extends State<RatingWidget> {
     } else {
       value = (value ~/ 1).toDouble();
     }
-    if (value < 0) {
-      value = 0;
-    } else if (value > 10) {
-      value = 10;
-    }
-    setState(() {
-      widget.onRatingUpdate(value);
-    });
+    value = value.clamp(0.0, widget.maxRating);
+    setState(() {});
+    widget.onRatingUpdate(value);
   }
 
   int fullStars() {
@@ -1896,7 +1970,16 @@ class _RatingWidgetState extends State<RatingWidget> {
   @override
   void initState() {
     super.initState();
-    value = widget.value;
+    value = widget.value.clamp(0.0, widget.maxRating);
+  }
+
+  @override
+  void didUpdateWidget(covariant RatingWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value ||
+        oldWidget.maxRating != widget.maxRating) {
+      value = widget.value.clamp(0.0, widget.maxRating);
+    }
   }
 }
 

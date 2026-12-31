@@ -218,8 +218,9 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
 
   @override
   void dispose() {
-    super.dispose();
+    scrollController.dispose();
     LocalFavoritesManager().removeListener(updateComics);
+    super.dispose();
   }
 
   void selectAll() {
@@ -842,6 +843,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                                 child: TextButton(
                                   onPressed: () {
                                     newFolder().then((v) {
+                                      if (!context.mounted) return;
                                       setState(() {
                                         targetFolders = LocalFavoritesManager()
                                             .folderNames
@@ -867,7 +869,12 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                           return CheckboxListTile(
                             title: Row(
                               children: [
-                                Text(folder),
+                                Expanded(
+                                  child: Text(
+                                    folder,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
                                 const SizedBox(width: 8),
                               ],
                             ),
@@ -988,6 +995,8 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
     );
   }
 
+  Key _comicKey(FavoriteItem item) => ValueKey('${item.id}@${item.type.value}');
+
   @override
   void dispose() {
     if (changed) {
@@ -1001,6 +1010,7 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
         }
       });
     }
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -1011,7 +1021,7 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
     final image = comicCoverImageProvider(item);
     final metaText = '${item.time} · $sourceName';
     return Material(
-      key: Key(item.hashCode.toString()),
+      key: _comicKey(item),
       color: Colors.transparent,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1088,7 +1098,7 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
         : comics.map((e) {
             final comicSource = e.type.comicSource;
             return ComicTile(
-              key: Key(e.hashCode.toString()),
+              key: _comicKey(e),
               enableLongPressed: false,
               comic: Comic(
                 e.name,
@@ -1132,6 +1142,7 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
                   comics = comics.reversed.toList();
                   changed = true;
                 });
+                widget.onReorder(comics);
               },
             ),
           )
@@ -1222,12 +1233,17 @@ class _SelectUpdatePageNumState extends State<_SelectUpdatePageNum> {
     return Column(
       children: [
         Row(
-          children: [Text(text)],
+          children: [
+            Expanded(
+              child: Text(text),
+            ),
+          ],
         ),
         Row(
           children: [
-            Text("Update the page number by the latest collection".tl),
-            Spacer(),
+            Expanded(
+              child: Text("Update the page number by the latest collection".tl),
+            ),
             Select(
               current: updatePageNum.toString() == '9999999'
                   ? _allPageText
@@ -1292,7 +1308,10 @@ class _LocalFavoritesFilterDialogState
               Column(
                 children: [
                   ListTile(
-                    title: Text("Filter reading status".tl),
+                    title: Text(
+                      "Filter reading status".tl,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     trailing: Select(
                       current: readFilter.tl,
                       values: readFilterList.map((e) => e.tl).toList(),

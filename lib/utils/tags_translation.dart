@@ -73,23 +73,26 @@ extension TagsTranslation on String{
   }
 
   static String translationTagWithNamespace(String text, String namespace){
-    text = text.toLowerCase();
-    if(text != "reclass" && text.endsWith('s')){
-      text.replaceLast('s', '');
+    final original = text.toLowerCase();
+    var lookup = original;
+    if(original != "reclass" && original.endsWith('s')){
+      lookup = original.replaceLast('s', '');
     }
+    String translated(Map<String, String> tags) =>
+        tags[original] ?? tags[lookup] ?? original;
     return switch(namespace){
-      "male" => maleTags[text] ?? text,
-      "female" => femaleTags[text] ?? text,
-      "mixed" => mixedTags[text] ?? text,
-      "other" => otherTags[text] ?? text,
-      "parody" => parodyTags[text] ?? text,
-      "character" => characterTranslations[text] ?? text,
-      "group" => groupTags[text] ?? text,
-      "cosplayer" => cosplayerTags[text] ?? text,
-      "reclass" => reclassTags[text] ?? text,
-      "language" => languageTranslations[text] ?? text,
-      "artist" => artistTags[text] ?? text,
-      _ => text.translateTagsToCN
+      "male" => translated(maleTags),
+      "female" => translated(femaleTags),
+      "mixed" => translated(mixedTags),
+      "other" => translated(otherTags),
+      "parody" => translated(parodyTags),
+      "character" => translated(characterTranslations),
+      "group" => translated(groupTags),
+      "cosplayer" => translated(cosplayerTags),
+      "reclass" => translated(reclassTags),
+      "language" => translated(languageTranslations),
+      "artist" => translated(artistTags),
+      _ => original.translateTagsToCN
     };
   }
 

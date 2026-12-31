@@ -22,7 +22,25 @@ class Image {
     }
   }
 
-  Image.empty(this.width, this.height) : _data = Uint32List(width * height);
+  static const maxEmptyDimension = 16384;
+  static const maxEmptyPixels = 32 * 1024 * 1024;
+
+  Image.empty(int width, int height)
+    : this(_emptyImageData(width, height), width, height);
+
+  static Uint32List _emptyImageData(int width, int height) {
+    if (width < 0 || height < 0) {
+      throw ArgumentError('Image dimensions must be non-negative');
+    }
+    if (width > maxEmptyDimension || height > maxEmptyDimension) {
+      throw ArgumentError('Image dimensions exceed the allowed maximum');
+    }
+    final pixels = width * height;
+    if (pixels > maxEmptyPixels) {
+      throw ArgumentError('Image pixel count exceeds the allowed maximum');
+    }
+    return Uint32List(pixels);
+  }
 
   static Future<Image> decodeImage(Uint8List data) async {
     final codec = await decodeImageBytes(data);
@@ -269,6 +287,14 @@ class JsEngine {
     return key;
   }
 
+  int? _jsImageDimension(dynamic value) {
+    if (value is int) return value;
+    if (value is num && value.isFinite && value == value.roundToDouble()) {
+      return value.toInt();
+    }
+    return null;
+  }
+
   Object? _messageReceiver(dynamic message) {
     if (message is! Map) return null;
     var method = message['method'];
@@ -327,8 +353,11 @@ class JsEngine {
           if (image == null) return null;
           return image.height;
         case 'emptyImage':
-          var width = message['width'];
-          var height = message['height'];
+          var width = _jsImageDimension(message['width']);
+          var height = _jsImageDimension(message['height']);
+          if (width == null || height == null) {
+            throw ArgumentError('Image dimensions must be integers');
+          }
           var newImage = Image.empty(width, height);
           return setImage(newImage);
       }
@@ -365,7 +394,10 @@ Future<Uint8List> modifyImageWithScript(Uint8List data, String script) async {
         func();
       ''');
         var newImage = jsEngine.images[res];
-        var data = newImage!.encodePng();
+        if (newImage == null) {
+          throw StateError('Image script did not return an image');
+        }
+        var data = newImage.encodePng();
         return Uint8List.fromList(data);
       } finally {
         jsEngine.images.clear();

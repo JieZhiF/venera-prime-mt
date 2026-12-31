@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:venera/components/components.dart';
@@ -48,6 +49,13 @@ class LocalComicsPage extends StatefulWidget {
   /// Clears cached comic directory sizes (e.g. for tests or manual refresh).
   static void clearSizeCache() => _comicSizeCache.clear();
 
+  /// Retries directories that previously failed during size calculation.
+  static void retryFailedSizeReads() => _comicSizeCache.retryFailed();
+
+  @visibleForTesting
+  static Future<int> debugReadComicSize(LocalComic comic) =>
+      _comicSizeCache.get(comic);
+
   /// Clears only the in-memory cache so tests can verify cold-restart restore.
   @visibleForTesting
   static void clearSizeMemoryCacheForTest() =>
@@ -67,7 +75,9 @@ class _ComicSizeKey {
       chaptersDigest = sha256
           .convert(
             utf8.encode(
-              (List<String>.of(comic.downloadedChapters)..sort()).join('\u0000'),
+              (List<String>.of(
+                comic.downloadedChapters,
+              )..sort()).join('\u0000'),
             ),
           )
           .toString()
@@ -173,9 +183,14 @@ class _LocalComicSizeCache {
   Future<int> get(LocalComic comic) {
     final key = _ComicSizeKey(comic);
     final existing = _inFlightOrResolved[key];
-    if (existing != null) return existing;
+    if (existing != null) {
+      return existing;
+    }
 
-    final persistedSize = _parsePersistedSize(_persistedMap()[key.baseDir], key);
+    final persistedSize = _parsePersistedSize(
+      _persistedMap()[key.baseDir],
+      key,
+    );
     if (persistedSize != null) {
       _resolvedBytes[key] = persistedSize;
       final future = Future<int>.value(persistedSize);
@@ -187,8 +202,7 @@ class _LocalComicSizeCache {
     late final Future<int> future;
     future = readDirectorySize(comic.baseDir).then(
       (bytes) {
-        if (gen == _generation &&
-            identical(_inFlightOrResolved[key], future)) {
+        if (gen == _generation && identical(_inFlightOrResolved[key], future)) {
           _failedKeys.remove(key);
           _resolvedBytes[key] = bytes;
           _persistedMap()[key.baseDir] = [
@@ -201,8 +215,7 @@ class _LocalComicSizeCache {
         return bytes;
       },
       onError: (Object error, StackTrace stack) {
-        if (gen == _generation &&
-            identical(_inFlightOrResolved[key], future)) {
+        if (gen == _generation && identical(_inFlightOrResolved[key], future)) {
           _failedKeys.add(key);
         }
         Error.throwWithStackTrace(error, stack);
@@ -212,17 +225,12 @@ class _LocalComicSizeCache {
     return future;
   }
 
-  void retryFailedAndPrune(Iterable<LocalComic> allComics) {
-    for (final key in _failedKeys) {
-      _inFlightOrResolved.remove(key);
-      _resolvedBytes.remove(key);
-    }
-    _failedKeys.clear();
-
+  void prune(Iterable<LocalComic> allComics) {
     final activeKeys = {for (final c in allComics) _ComicSizeKey(c)};
     final activeByDir = {for (final k in activeKeys) k.baseDir: k};
     _inFlightOrResolved.removeWhere((k, _) => !activeKeys.contains(k));
     _resolvedBytes.removeWhere((k, _) => !activeKeys.contains(k));
+    _failedKeys.removeWhere((k) => !activeKeys.contains(k));
 
     final persisted = _persistedMap();
     var removed = false;
@@ -233,6 +241,14 @@ class _LocalComicSizeCache {
       return !keep;
     });
     if (removed) _schedulePersist();
+  }
+
+  void retryFailed() {
+    for (final key in _failedKeys) {
+      _inFlightOrResolved.remove(key);
+      _resolvedBytes.remove(key);
+    }
+    _failedKeys.clear();
   }
 
   void flushPersist() {
@@ -319,15 +335,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       if (_comicSizeCache.peek(comic) != null) continue;
       final key = _ComicSizeKey(comic);
       if (!_pendingSizeSortKeys.add(key)) continue;
-      _comicSizeCache.get(comic).then(
-        (_) {
-          _pendingSizeSortKeys.remove(key);
-          _scheduleSizeSortRefresh();
-        },
-        onError: (_) {
-          _pendingSizeSortKeys.remove(key);
-        },
-      );
+      _comicSizeCache
+          .get(comic)
+          .then(
+            (_) {
+              _pendingSizeSortKeys.remove(key);
+              _scheduleSizeSortRefresh();
+            },
+            onError: (_) {
+              _pendingSizeSortKeys.remove(key);
+            },
+          );
     }
   }
 
@@ -386,7 +404,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       selectedComics.removeWhere(
         (c, _) => !items.any((v) => v.id == c.id && v.comicType == c.comicType),
       );
-      _comicSizeCache.retryFailedAndPrune(allComics);
+      _comicSizeCache.prune(allComics);
     });
     if (sortType.field == LocalSortField.size) {
       _ensureSizesForSort(allComics);
@@ -1053,9 +1071,8 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     ];
 
     final columns =
-        int.tryParse(
-          '${appdata.implicitData['localCategoryColumns']}',
-        )?.clamp(-1, 4) ??
+        int.tryParse('${appdata.implicitData['localCategoryColumns']}')
+            ?.clamp(-1, 4) ??
         0;
     List<Widget> normalActions = [
       MenuButton(
@@ -1323,9 +1340,9 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                   (comic.comicType == ComicType.local
                       ? 'Local'.tl
                       : (!ComicSourceManager().isReady ||
-                              isUnknownSourceKey(comic.sourceKey)
-                          ? ''
-                          : comic.sourceKey));
+                                isUnknownSourceKey(comic.sourceKey)
+                            ? ''
+                            : comic.sourceKey));
               return FutureBuilder<int>(
                 future: _sizeFutureFor(comic),
                 builder: (context, snapshot) {
@@ -1334,58 +1351,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       : snapshot.hasError
                       ? "Unavailable".tl
                       : "…";
-                  final fullText =
-                      source.isEmpty ? sizeText : '$source · $sizeText';
                   final style = DefaultTextStyle.of(context).style;
-                  return LayoutBuilder(
-                    builder: (context, constraints) {
-                      if (source.isEmpty) {
-                        return Text(
-                          sizeText,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: style,
-                        );
-                      }
-                      final painter = TextPainter(
-                        text: TextSpan(text: fullText, style: style),
-                        maxLines: 1,
-                        textDirection: Directionality.of(context),
-                        textScaler: MediaQuery.textScalerOf(context),
-                      )..layout();
-                      final fits =
-                          !constraints.hasBoundedWidth ||
-                          painter.width <= constraints.maxWidth;
-                      painter.dispose();
-                      if (fits) {
-                        return Text(
-                          fullText,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: style,
-                        );
-                      }
-                      return Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              source,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: style,
-                            ),
-                          ),
-                          Text(
-                            ' · $sizeText',
-                            maxLines: 1,
-                            softWrap: false,
-                            style: style,
-                          ),
-                        ],
-                      );
-                    },
+                  final fullText = source.isEmpty
+                      ? sizeText
+                      : '$source · $sizeText';
+                  return Text(
+                    fullText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                    textAlign: TextAlign.right,
+                    style: style,
                   );
                 },
               );
@@ -1530,8 +1506,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                   ),
                 FilledButton(
                   onPressed: () {
-                    appdata.settings['deleteLocalComicFiles'] =
-                        removeComicFile;
+                    appdata.settings['deleteLocalComicFiles'] = removeComicFile;
                     appdata.settings['deleteLocalComicFavoriteAndHistory'] =
                         removeFavoriteAndHistory;
                     appdata.saveData();
@@ -1664,8 +1639,10 @@ String deduplicatedExportFileName({
   return candidate;
 }
 
-typedef ExportComicFunc =
-    Future<File> Function(LocalComic comic, String outFilePath);
+typedef ExportComicFunc = Future<File> Function(
+  LocalComic comic,
+  String outFilePath,
+);
 
 /// Opens the folder containing the comic in the system file explorer
 Future<void> openComicFolder(LocalComic comic) async {

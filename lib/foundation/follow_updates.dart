@@ -40,7 +40,11 @@ Future<ComicUpdateResult> updateComic(
       if (comicSource == null) {
         return failed("Comic source not found");
       }
-      var newInfo = (await comicSource.loadComicInfo!(c.id)).data;
+      final loadComicInfo = comicSource.loadComicInfo;
+      if (loadComicInfo == null) {
+        return failed("Comic source cannot load comic info");
+      }
+      var newInfo = (await loadComicInfo(c.id)).data;
       if (shouldCancel?.call() == true) return ComicUpdateResult(false, null);
 
       var newTags = <String>[];

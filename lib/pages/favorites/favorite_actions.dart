@@ -43,59 +43,76 @@ Future<void> exportFavoriteFolder([String? folder]) async {
 /// Open a dialog to create a new favorite folder.
 Future<void> newFolder() async {
   return showDialog(
-      context: App.rootContext,
-      builder: (context) {
-        var controller = TextEditingController();
-        String? error;
+    context: App.rootContext,
+    builder: (context) => const _NewFolderDialog(),
+  );
+}
 
-        return StatefulBuilder(builder: (context, setState) {
-          return ContentDialog(
-            title: "New Folder".tl,
-            content: Column(
-              children: [
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    hintText: "Folder Name".tl,
-                    errorText: error,
-                  ),
-                  onChanged: (s) {
-                    if (error != null) {
-                      setState(() {
-                        error = null;
-                      });
-                    }
-                  },
-                ),
-              ],
-            ).paddingHorizontal(16),
-            actions: [
-              TextButton(
-                child: Text("Import from file".tl),
-                onPressed: () async {
-                  if (await importFavoriteFolder() && context.mounted) {
-                    context.pop();
-                  }
-                },
-              ).paddingRight(4),
-              FilledButton(
-                onPressed: () {
-                  var e = validateFolderName(controller.text);
-                  if (e != null) {
-                    setState(() {
-                      error = e;
-                    });
-                  } else {
-                    LocalFavoritesManager().createFolder(controller.text);
-                    context.pop();
-                  }
-                },
-                child: Text("Create".tl),
-              ),
-            ],
-          );
-        });
-      });
+class _NewFolderDialog extends StatefulWidget {
+  const _NewFolderDialog();
+
+  @override
+  State<_NewFolderDialog> createState() => _NewFolderDialogState();
+}
+
+class _NewFolderDialogState extends State<_NewFolderDialog> {
+  final controller = TextEditingController();
+  String? error;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ContentDialog(
+      title: "New Folder".tl,
+      content: Column(
+        children: [
+          TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              hintText: "Folder Name".tl,
+              errorText: error,
+            ),
+            onChanged: (s) {
+              if (error != null) {
+                setState(() {
+                  error = null;
+                });
+              }
+            },
+          ),
+        ],
+      ).paddingHorizontal(16),
+      actions: [
+        TextButton(
+          child: Text("Import from file".tl),
+          onPressed: () async {
+            if (await importFavoriteFolder() && context.mounted) {
+              context.pop();
+            }
+          },
+        ).paddingRight(4),
+        FilledButton(
+          onPressed: () {
+            var e = validateFolderName(controller.text);
+            if (e != null) {
+              setState(() {
+                error = e;
+              });
+            } else {
+              LocalFavoritesManager().createFolder(controller.text);
+              context.pop();
+            }
+          },
+          child: Text("Create".tl),
+        ),
+      ],
+    );
+  }
 }
 
 String? validateFolderName(String newFolderName) {
@@ -296,8 +313,17 @@ Future<void> updateAllComicsInfo() async {
   await updateComicsInfo(null);
 }
 
+bool _sameFolderOrder(List<String> a, List<String> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 Future<void> sortFolders() async {
   var folders = LocalFavoritesManager().folderNames;
+  final original = List<String>.from(folders);
 
   await showPopUpWidget(
     App.rootContext,
@@ -341,7 +367,19 @@ Future<void> sortFolders() async {
     }),
   );
 
-  LocalFavoritesManager().updateOrder(folders);
+  if (_sameFolderOrder(folders, original)) return;
+
+  final existing = LocalFavoritesManager().folderNames;
+  final existingSet = existing.toSet();
+  final next = [
+    for (final name in folders)
+      if (existingSet.contains(name)) name,
+  ];
+  for (final name in existing) {
+    if (!next.contains(name)) next.add(name);
+  }
+  if (_sameFolderOrder(next, existing)) return;
+  LocalFavoritesManager().updateOrder(next);
 }
 
 Future<void> importNetworkFolder(

@@ -117,14 +117,16 @@ LatestChapterInfo resolveLatestChapter(
     }
   }
 
+  var start = 1;
   for (final group in groups) {
     if (group.isEmpty) continue;
     final latest = resolveLatestChapterInMap(
       details.id,
       details.sourceKey,
       group,
-      groupStart1Based: 1,
+      groupStart1Based: start,
     );
+    start += group.length;
     if (latest != null) {
       return LatestChapterInfo(id: latest.key, title: latest.value);
     }

@@ -62,7 +62,10 @@ extension StringExt on String{
   }
 
   String? subStringOrNull(int start, [int? end]){
-    if(start < 0 || (end != null && end > length)){
+    if (start < 0 || start > length) {
+      return null;
+    }
+    if (end != null && (end < start || end < 0 || end > length)) {
       return null;
     }
     return substring(start, end);
@@ -85,7 +88,7 @@ extension StringExt on String{
 
   bool _isURL(){
     final regex = RegExp(
-        r'^((http|https|ftp)://)[\w-]+(\.[\w-]+)+([\w.,@?^=%&:/~+#-|]*[\w@?^=%&/~+#-])?$',
+        r'^((http|https|ftp)://)[\w-]+(\.[\w-]+)+([\w.,@?^=%&:/~+#|\-]*[\w@?^=%&/~+#\-])?$',
         caseSensitive: false);
     return regex.hasMatch(this);
   }

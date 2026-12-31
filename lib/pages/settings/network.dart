@@ -274,7 +274,7 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
       }
       res += '@';
     }
-    res += host;
+    res += host.contains(':') ? '[$host]' : host;
     if (port.isNotEmpty) {
       res += ':$port';
     }
@@ -282,6 +282,11 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
   }
 
   void parseProxyString(String proxy) {
+    type = '';
+    host = '';
+    port = '';
+    username = '';
+    password = '';
     if (proxy == 'direct') {
       type = 'direct';
       return;
@@ -290,24 +295,69 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
       return;
     }
     type = 'manual';
-    var parts = proxy.split('@');
-    if (parts.length == 2) {
-      var auth = parts[0].split(':');
-      if (auth.length == 2) {
-        username = auth[0];
-        password = auth[1];
+
+    void applyUri(Uri uri) {
+      host = uri.host;
+      if (uri.hasPort) {
+        port = uri.port.toString();
       }
-      parts = parts[1].split(':');
-      if (parts.length == 2) {
-        host = parts[0];
-        port = parts[1];
+      if (uri.userInfo.isEmpty) return;
+      final separator = uri.userInfo.indexOf(':');
+      if (separator < 0) {
+        username = Uri.decodeComponent(uri.userInfo);
+      } else {
+        username = Uri.decodeComponent(uri.userInfo.substring(0, separator));
+        password = Uri.decodeComponent(uri.userInfo.substring(separator + 1));
       }
+    }
+
+    final parsed = Uri.tryParse(proxy.contains('://') ? proxy : 'http://$proxy');
+    if (parsed != null && parsed.host.isNotEmpty) {
+      applyUri(parsed);
+      return;
+    }
+
+    // Uri.tryParse rejects unencoded '@' in passwords; split on the last '@'.
+    var rest = proxy;
+    final at = proxy.lastIndexOf('@');
+    if (at >= 0) {
+      final auth = proxy.substring(0, at);
+      rest = proxy.substring(at + 1);
+      final separator = auth.indexOf(':');
+      if (separator < 0) {
+        username = auth;
+      } else {
+        username = auth.substring(0, separator);
+        password = auth.substring(separator + 1);
+      }
+    }
+
+    if (rest.startsWith('[')) {
+      final end = rest.indexOf(']');
+      if (end > 1) {
+        host = rest.substring(1, end);
+        if (end + 1 < rest.length && rest[end + 1] == ':') {
+          port = rest.substring(end + 2);
+        }
+      }
+      return;
+    }
+
+    final fallback = Uri.tryParse('http://$rest');
+    if (fallback != null && fallback.host.isNotEmpty) {
+      host = fallback.host;
+      if (fallback.hasPort) {
+        port = fallback.port.toString();
+      }
+      return;
+    }
+
+    final colon = rest.lastIndexOf(':');
+    if (colon > 0 && int.tryParse(rest.substring(colon + 1)) != null) {
+      host = rest.substring(0, colon);
+      port = rest.substring(colon + 1);
     } else {
-      parts = proxy.split(':');
-      if (parts.length == 2) {
-        host = parts[0];
-        port = parts[1];
-      }
+      host = rest;
     }
   }
 
@@ -496,10 +546,12 @@ class __DNSOverridesState extends State<_DNSOverrides> {
     var map = <String, String>{};
     for (var entry in overrides) {
       map[entry.$1.text] = entry.$2.text;
+      entry.$1.dispose();
+      entry.$2.dispose();
     }
     appdata.settings['dnsOverrides'] = map;
     appdata.saveData();
-    JsEngine().resetDio();
+    JsEngine.resetAllDio();
     super.dispose();
   }
 
@@ -593,7 +645,9 @@ class __DNSOverridesState extends State<_DNSOverrides> {
             icon: const Icon(Icons.delete_outline),
             onPressed: () {
               setState(() {
-                overrides.removeAt(index);
+                final removed = overrides.removeAt(index);
+                removed.$1.dispose();
+                removed.$2.dispose();
               });
             },
           ),

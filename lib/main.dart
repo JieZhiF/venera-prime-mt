@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flex_seed_scheme/flex_seed_scheme.dart';
@@ -12,6 +13,7 @@ import 'package:venera/pages/main_page.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/app_links.dart';
 import 'package:window_manager/window_manager.dart';
+
 import 'components/components.dart';
 import 'components/background_tasks.dart';
 import 'components/window_frame.dart';
@@ -21,6 +23,13 @@ import 'foundation/theme_colors.dart';
 import 'headless.dart';
 import 'init.dart';
 import 'pages/project_notice.dart';
+
+void _installErrorWidgetBuilder() {
+  ErrorWidget.builder = (details) {
+    Log.error("Unhandled Exception", "${details.exception}\n${details.stack}");
+    return Material(child: Center(child: Text(details.exception.toString())));
+  };
+}
 
 void main(List<String> args) {
   if (args.contains('--headless')) {
@@ -32,6 +41,7 @@ void main(List<String> args) {
     runZonedGuarded(
       () async {
         WidgetsFlutterBinding.ensureInitialized();
+        _installErrorWidgetBuilder();
         if (Platform.isAndroid) {
           GestureBinding.instance.resamplingEnabled = true;
         }
@@ -326,25 +336,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             return switch (lang) {
               'zh-CN' => const Locale('zh', 'CN'),
               'zh-TW' => const Locale('zh', 'TW'),
-              'en-US' => const Locale('en'),
+              'en-US' => const Locale('en', 'US'),
               _ => null,
             };
           }(),
           supportedLocales: const [
             Locale('zh', 'CN'),
             Locale('zh', 'TW'),
+            Locale('en', 'US'),
             Locale('en'),
           ],
           builder: (context, widget) {
-            ErrorWidget.builder = (details) {
-              Log.error(
-                "Unhandled Exception",
-                "${details.exception}\n${details.stack}",
-              );
-              return Material(
-                child: Center(child: Text(details.exception.toString())),
-              );
-            };
             if (widget != null) {
               /// 如果无法检测到状态栏高度设定指定高度
               /// https://github.com/flutter/flutter/issues/161086

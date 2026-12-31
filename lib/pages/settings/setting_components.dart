@@ -32,15 +32,12 @@ class _SwitchSetting extends StatefulWidget {
 class _SwitchSettingState extends State<_SwitchSetting> {
   @override
   Widget build(BuildContext context) {
-    var value = widget.comicId != null
-        ? appdata.settings.getReaderSetting(
-            widget.comicId!,
-            widget.comicSource!,
-            widget.settingKey,
-          )
-        : widget.useDeviceSettings
-        ? appdata.settings.getDeviceReaderSetting(widget.settingKey)
-        : appdata.settings[widget.settingKey];
+    var value = appdata.settings.readScopedReaderSetting(
+      widget.settingKey,
+      comicId: widget.comicId,
+      sourceKey: widget.comicSource,
+      useDeviceSettings: widget.useDeviceSettings,
+    );
 
     assert(value is bool);
 
@@ -53,18 +50,13 @@ class _SwitchSettingState extends State<_SwitchSetting> {
         value: value,
         onChanged: (value) {
           setState(() {
-            if (widget.comicId != null) {
-              appdata.settings.setReaderSetting(
-                widget.comicId!,
-                widget.comicSource!,
-                widget.settingKey,
-                value,
-              );
-            } else if (widget.useDeviceSettings) {
-              appdata.settings.setDeviceReaderSetting(widget.settingKey, value);
-            } else {
-              appdata.settings[widget.settingKey] = value;
-            }
+            appdata.settings.writeScopedReaderSetting(
+              widget.settingKey,
+              value,
+              comicId: widget.comicId,
+              sourceKey: widget.comicSource,
+              useDeviceSettings: widget.useDeviceSettings,
+            );
           });
           widget.onChanged?.call();
           unawaited(appdata.saveData());
@@ -180,15 +172,12 @@ abstract class _SelectSettingStateBase<T extends _SelectSettingBase>
   bool _changing = false;
 
   dynamic _readValue() {
-    return widget.comicId != null
-        ? appdata.settings.getReaderSetting(
-            widget.comicId!,
-            widget.comicSource!,
-            widget.settingKey,
-          )
-        : widget.useDeviceSettings
-        ? appdata.settings.getDeviceReaderSetting(widget.settingKey)
-        : appdata.settings[widget.settingKey];
+    return appdata.settings.readScopedReaderSetting(
+      widget.settingKey,
+      comicId: widget.comicId,
+      sourceKey: widget.comicSource,
+      useDeviceSettings: widget.useDeviceSettings,
+    );
   }
 
   Future<void> _applySelection(String newValue) async {
@@ -205,18 +194,13 @@ abstract class _SelectSettingStateBase<T extends _SelectSettingBase>
       if (!allowed || !mounted) return;
     }
     setState(() {
-      if (widget.comicId != null) {
-        appdata.settings.setReaderSetting(
-          widget.comicId!,
-          widget.comicSource!,
-          widget.settingKey,
-          newValue,
-        );
-      } else if (widget.useDeviceSettings) {
-        appdata.settings.setDeviceReaderSetting(widget.settingKey, newValue);
-      } else {
-        appdata.settings[widget.settingKey] = newValue;
-      }
+      appdata.settings.writeScopedReaderSetting(
+        widget.settingKey,
+        newValue,
+        comicId: widget.comicId,
+        sourceKey: widget.comicSource,
+        useDeviceSettings: widget.useDeviceSettings,
+      );
     });
     unawaited(appdata.saveData());
     widget.onChanged?.call();
@@ -237,9 +221,9 @@ abstract class _SelectSettingStateBase<T extends _SelectSettingBase>
                 builder: (context) {
                   return ContentDialog(
                     title: "Help".tl,
-                    content: Text(
-                      widget.help!,
-                    ).paddingHorizontal(16).fixWidth(double.infinity),
+                    content: Text(widget.help!)
+                        .paddingHorizontal(16)
+                        .fixWidth(double.infinity),
                     actions: [
                       Button.filled(
                         onPressed: context.pop,
@@ -282,7 +266,9 @@ class _DoubleLineSelectSettingsState
 
     return ListTile(
       title: _buildTitleRow(context),
-      subtitle: HighlightedText(text: widget.optionTranslation[value] ?? "None"),
+      subtitle: HighlightedText(
+        text: widget.optionTranslation[value] ?? "None",
+      ),
       trailing: const Icon(Icons.arrow_drop_down),
       onTap: () async {
         var renderBox = context.findRenderObject() as RenderBox;
@@ -397,22 +383,18 @@ class _SliderSetting extends StatefulWidget {
 class _SliderSettingState extends State<_SliderSetting> {
   @override
   Widget build(BuildContext context) {
-    final rawValue =
-        (widget.comicId != null
-                ? appdata.settings.getReaderSetting(
-                    widget.comicId!,
-                    widget.comicSource!,
-                    widget.settingsIndex,
-                  )
-                : widget.useDeviceSettings
-                ? appdata.settings.getDeviceReaderSetting(widget.settingsIndex)
-                : appdata.settings[widget.settingsIndex])
-            .toDouble();
+    final rawValue = appdata.settings
+        .readScopedReaderSetting(
+          widget.settingsIndex,
+          comicId: widget.comicId,
+          sourceKey: widget.comicSource,
+          useDeviceSettings: widget.useDeviceSettings,
+        )
+        .toDouble();
     final value = rawValue.clamp(widget.min, widget.max).toDouble();
-    final valueText =
-        widget.interval == 1 && value == value.roundToDouble()
-            ? value.toInt().toString()
-            : value.toString();
+    final valueText = widget.interval == 1 && value == value.roundToDouble()
+        ? value.toInt().toString()
+        : value.toString();
     return ListTile(
       title: widget.description == null
           ? HighlightedText(text: widget.title, softWrap: true, maxLines: 2)
@@ -440,40 +422,24 @@ class _SliderSettingState extends State<_SliderSetting> {
         onChanged: (value) {
           if (value.toInt() == value) {
             setState(() {
-              if (widget.comicId != null) {
-                appdata.settings.setReaderSetting(
-                  widget.comicId!,
-                  widget.comicSource!,
-                  widget.settingsIndex,
-                  value.toInt(),
-                );
-              } else if (widget.useDeviceSettings) {
-                appdata.settings.setDeviceReaderSetting(
-                  widget.settingsIndex,
-                  value.toInt(),
-                );
-              } else {
-                appdata.settings[widget.settingsIndex] = value.toInt();
-              }
+              appdata.settings.writeScopedReaderSetting(
+                widget.settingsIndex,
+                value.toInt(),
+                comicId: widget.comicId,
+                sourceKey: widget.comicSource,
+                useDeviceSettings: widget.useDeviceSettings,
+              );
               appdata.saveData();
             });
           } else {
             setState(() {
-              if (widget.comicId != null) {
-                appdata.settings.setReaderSetting(
-                  widget.comicId!,
-                  widget.comicSource!,
-                  widget.settingsIndex,
-                  value,
-                );
-              } else if (widget.useDeviceSettings) {
-                appdata.settings.setDeviceReaderSetting(
-                  widget.settingsIndex,
-                  value,
-                );
-              } else {
-                appdata.settings[widget.settingsIndex] = value;
-              }
+              appdata.settings.writeScopedReaderSetting(
+                widget.settingsIndex,
+                value,
+                comicId: widget.comicId,
+                sourceKey: widget.comicSource,
+                useDeviceSettings: widget.useDeviceSettings,
+              );
               appdata.saveData();
             });
           }
@@ -529,13 +495,17 @@ class _MultiPagesFilterState extends State<_MultiPagesFilter> {
 
   @override
   void initState() {
-    keys = List.from(appdata.settings[widget.settingsIndex]);
-    keys.remove("");
+    final stored = List<String>.from(appdata.settings[widget.settingsIndex]);
+    stored.removeWhere((e) => e.isEmpty);
+    keys = widget.settingsIndex == 'explore_pages'
+        ? normalizeExplorePageSettingKeys(stored, widget.pages)
+        : stored;
     super.initState();
   }
 
   @override
   void dispose() {
+    scrollController.dispose();
     super.dispose();
     Future.microtask(() {
       updateSetting();
@@ -638,26 +608,31 @@ class _MultiPagesFilterState extends State<_MultiPagesFilter> {
           builder: (context, setState) {
             return ContentDialog(
               title: "Add".tl,
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: canAdd.entries
-                    .map(
-                      (e) => CheckboxListTile(
-                        value: selected.contains(e.key),
-                        title: HighlightedText(text: e.value),
-                        key: Key(e.key),
-                        onChanged: (value) {
-                          setState(() {
-                            if (value!) {
-                              selected.add(e.key);
-                            } else {
-                              selected.remove(e.key);
-                            }
-                          });
-                        },
-                      ),
-                    )
-                    .toList(),
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: canAdd.entries
+                        .map(
+                          (e) => CheckboxListTile(
+                            value: selected.contains(e.key),
+                            title: HighlightedText(text: e.value),
+                            key: Key(e.key),
+                            onChanged: (value) {
+                              setState(() {
+                                if (value!) {
+                                  selected.add(e.key);
+                                } else {
+                                  selected.remove(e.key);
+                                }
+                              });
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
               ),
               actions: [
                 if (selected.length < canAdd.length)
@@ -699,7 +674,10 @@ class _MultiPagesFilterState extends State<_MultiPagesFilter> {
   }
 
   void updateSetting() {
-    appdata.settings[widget.settingsIndex] = keys;
+    appdata.settings[widget.settingsIndex] =
+        widget.settingsIndex == 'explore_pages'
+        ? serializeExplorePageSettingKeys(keys)
+        : keys;
     appdata.saveData();
   }
 }

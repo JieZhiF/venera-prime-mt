@@ -42,6 +42,9 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
         data = source.categoryComicsData!;
         if (data.options != null) {
           options = data.options!.where((element) {
+            if (element.options.isEmpty) {
+              return false;
+            }
             if (element.notShowWhen.contains(widget.category)) {
               return false;
             } else if (element.showWhen != null) {
@@ -52,9 +55,11 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
         } else {
           options = null;
         }
-        if (data.optionsLoader != null) {
-          optionsLoader = data.optionsLoader;
+        optionsLoader = data.optionsLoader;
+        if (optionsLoader != null) {
           loadOptions();
+        } else {
+          options ??= [];
         }
         resetOptionsValue();
         sourceKey = source.key;
@@ -67,7 +72,7 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
   void resetOptionsValue() {
     if (options == null) return;
     var defaultOptionsValue = options!
-        .map((e) => e.options.keys.first)
+        .map((e) => e.options.isEmpty ? "" : e.options.keys.first)
         .toList();
     if (optionsValue.length != options!.length) {
       var newOptionsValue = List<String>.filled(options!.length, "");
@@ -88,7 +93,7 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
       });
     } else {
       setState(() {
-        options = res.data;
+        options = res.data.where((e) => e.options.isNotEmpty).toList();
         resetOptionsValue();
         error = null;
       });
@@ -164,19 +169,19 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
     var group = 0;
     for (var optionList in options!) {
       if (optionList.label.isNotEmpty) {
-        children.add(Padding(
-          padding: const EdgeInsets.only(
-            bottom: 8.0,
-            left: 4.0,
-          ),
-          child: Text(
-            optionList.label.ts(sourceKey),
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
+        children.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8.0, left: 4.0),
+            child: Text(
+              optionList.label.ts(sourceKey),
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
             ),
           ),
-        ));
+        );
+      }
+      if (optionList.options.isEmpty) {
+        group++;
+        continue;
       }
       if (optionList.options.length <= 8) {
         children.add(
@@ -185,28 +190,27 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
             runSpacing: 8,
             children: [
               for (var option in optionList.options.entries)
-                buildOptionItem(
-                  option.value.tl,
-                  option.key,
-                  group,
-                  context,
-                ),
+                buildOptionItem(option.value.tl, option.key, group, context),
             ],
           ),
         );
       } else {
         var g = group;
-        children.add(Select(
-          current: optionList.options[optionsValue[g]],
-          values: optionList.options.values.toList(),
-          onTap: (i) {
-            var key = optionList.options.keys.elementAt(i);
-            if (key == optionsValue[g]) return;
-            setState(() {
-              optionsValue[g] = key;
-            });
-          },
-        ));
+        children.add(
+          Select(
+            current:
+                optionList.options[optionsValue[g]] ??
+                optionList.options.values.first,
+            values: optionList.options.values.toList(),
+            onTap: (i) {
+              var key = optionList.options.keys.elementAt(i);
+              if (key == optionsValue[g]) return;
+              setState(() {
+                optionsValue[g] = key;
+              });
+            },
+          ),
+        );
       }
       if (options!.last != optionList) {
         children.add(const SizedBox(height: 8));

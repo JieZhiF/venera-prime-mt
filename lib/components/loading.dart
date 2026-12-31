@@ -76,8 +76,7 @@ class NetworkError extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  if (action != null)
-                    action!.paddingRight(8),
+                  if (action != null) action!.paddingRight(8),
                   FilledButton(
                     onPressed: retry,
                     child: Text(buttonText ?? 'Retry'.tl),
@@ -160,9 +159,9 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   Widget buildLoading() {
     return Center(
-      child: const CircularProgressIndicator(
-        strokeWidth: 2,
-      ).fixWidth(32).fixHeight(32),
+      child: const CircularProgressIndicator(strokeWidth: 2)
+          .fixWidth(32)
+          .fixHeight(32),
     );
   }
 
@@ -356,8 +355,9 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
     } else {
       child = NotificationListener<ScrollNotification>(
         onNotification: (notification) {
-          if (notification.metrics.pixels ==
-              notification.metrics.maxScrollExtent) {
+          const tolerance = 1.0;
+          if (notification.metrics.pixels >=
+              notification.metrics.maxScrollExtent - tolerance) {
             nextPage();
           }
           return false;
@@ -449,10 +449,7 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
 /// Defers showing a [CircularProgressIndicator] until [delay] has elapsed so
 /// fast cold-start initialization does not flash a spinner for 1-2 frames.
 class DelayedProgressIndicator extends StatefulWidget {
-  const DelayedProgressIndicator({
-    super.key,
-    this.delay = defaultDelay,
-  });
+  const DelayedProgressIndicator({super.key, this.delay = defaultDelay});
 
   static const defaultDelay = Duration(milliseconds: 200);
 

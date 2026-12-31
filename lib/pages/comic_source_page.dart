@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -18,6 +19,7 @@ import 'package:venera/foundation/log.dart';
 import 'package:venera/network/app_dio.dart';
 import 'package:venera/network/cookie_jar.dart';
 import 'package:venera/pages/webview.dart';
+import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/pages/source_binding_page.dart';
 import 'package:venera/utils/data_sync.dart';
 import 'package:venera/utils/error_message.dart';
@@ -481,54 +483,55 @@ class ComicSourcePage extends StatelessWidget {
     return DataSync.runBatched(
       () => runSourceUpdates(
         keys: keys,
-      name: (key) => ComicSource.find(key)?.name ?? key,
-      // The installer attaches cancellation once it owns the source lock.
-      cancel: (_) {},
-      update: (key) async {
-        // Re-evaluate bindings because catalogs/settings may change while a
-        // previous script is downloading. Auto-update never adopts a library.
-        if (automatic &&
-            (appdata.settings['autoUpdateComicSources'] != true ||
-                !automaticUpdateKeys().contains(key))) {
-          return false;
-        }
-        if (!manager.availableUpdates.containsKey(key) ||
-            manager.updateUrlFor(key) != urls[key]) {
-          throw StateError('Source update candidates changed; check again');
-        }
-        final source = ComicSource.find(key);
-        if (source == null) throw StateError('Source is no longer available');
-        return _updateSource(
-          source,
-          task: BackgroundTasks.instance.latest('source-update-all'),
-          canApply: () {
-            return manager.updateUrlFor(key) == urls[key] &&
-                (!automatic ||
-                    (appdata.settings['autoUpdateComicSources'] == true &&
-                        automaticUpdateKeys().contains(key)));
-          },
-        );
-      },
-      onFinished: (result) async {
-        final history = appdata.implicitData['comicSourceUpdateHistory'] is List
-            ? List<dynamic>.from(
-                appdata.implicitData['comicSourceUpdateHistory'],
-              )
-            : <dynamic>[];
-        history.insert(0, {
-          'time': DateTime.now().millisecondsSinceEpoch,
-          'total': result.total,
-          'success': result.succeeded,
-          'failed': result.errors.length,
-          'canceled': result.cancelled,
-          'errors': result.errors,
-        });
-        if (history.length > 20) history.removeRange(20, history.length);
-        appdata.implicitData['comicSourceUpdateHistory'] = history;
-        appdata.writeImplicitData();
-        App.forceRebuild();
-      },
-    ),
+        name: (key) => ComicSource.find(key)?.name ?? key,
+        // The installer attaches cancellation once it owns the source lock.
+        cancel: (_) {},
+        update: (key) async {
+          // Re-evaluate bindings because catalogs/settings may change while a
+          // previous script is downloading. Auto-update never adopts a library.
+          if (automatic &&
+              (appdata.settings['autoUpdateComicSources'] != true ||
+                  !automaticUpdateKeys().contains(key))) {
+            return false;
+          }
+          if (!manager.availableUpdates.containsKey(key) ||
+              manager.updateUrlFor(key) != urls[key]) {
+            throw StateError('Source update candidates changed; check again');
+          }
+          final source = ComicSource.find(key);
+          if (source == null) throw StateError('Source is no longer available');
+          return _updateSource(
+            source,
+            task: BackgroundTasks.instance.latest('source-update-all'),
+            canApply: () {
+              return manager.updateUrlFor(key) == urls[key] &&
+                  (!automatic ||
+                      (appdata.settings['autoUpdateComicSources'] == true &&
+                          automaticUpdateKeys().contains(key)));
+            },
+          );
+        },
+        onFinished: (result) async {
+          final history =
+              appdata.implicitData['comicSourceUpdateHistory'] is List
+              ? List<dynamic>.from(
+                  appdata.implicitData['comicSourceUpdateHistory'],
+                )
+              : <dynamic>[];
+          history.insert(0, {
+            'time': DateTime.now().millisecondsSinceEpoch,
+            'total': result.total,
+            'success': result.succeeded,
+            'failed': result.errors.length,
+            'canceled': result.cancelled,
+            'errors': result.errors,
+          });
+          if (history.length > 20) history.removeRange(20, history.length);
+          appdata.implicitData['comicSourceUpdateHistory'] = history;
+          appdata.writeImplicitData();
+          App.forceRebuild();
+        },
+      ),
     );
   }
 
@@ -671,11 +674,7 @@ class _BodyState extends State<_Body> {
               await file.delete();
             }
           } catch (e, s) {
-            Log.error(
-              "ComicSourcePage",
-              "Failed to delete source file: $e",
-              s,
-            );
+            Log.error("ComicSourcePage", "Failed to delete source file: $e", s);
           }
         }());
         ComicSourceManager().remove(source.key);
@@ -707,6 +706,7 @@ class _BodyState extends State<_Body> {
               ),
               TextButton(
                 onPressed: () async {
+                  Navigator.pop(context);
                   await ComicSourceManager().reload(sync: true);
                   App.forceRebuild();
                 },
@@ -807,9 +807,8 @@ class _BodyState extends State<_Body> {
               ],
             ).paddingHorizontal(12).paddingVertical(8),
             const TaskStatusText(taskKey: 'source-check').paddingHorizontal(16),
-            const TaskStatusText(
-              taskKey: 'source-update-all',
-            ).paddingHorizontal(16),
+            const TaskStatusText(taskKey: 'source-update-all')
+                .paddingHorizontal(16),
             ListenableBuilder(
               listenable: appdata.settings,
               builder: (context, _) => SwitchListTile(
@@ -887,9 +886,7 @@ class _BodyState extends State<_Body> {
           res.statusCode! < 200 ||
           res.statusCode! >= 300 ||
           res.data == null) {
-        throw Exception(
-          'Source download failed with status ${res.statusCode}',
-        );
+        throw Exception('Source download failed with status ${res.statusCode}');
       }
       await addSource(res.data!, fileName, originLibraryId: originLibraryId);
     } catch (e, s) {
@@ -1380,9 +1377,15 @@ void _validatePages() {
   List networkFavorites = appdata.settings['favorites'];
 
   var totalExplorePages = ComicSource.all()
-      .map((e) => e.explorePages.map((e) => e.title))
-      .expand((element) => element)
+      .expand(
+        (source) => source.explorePages.map(
+          (page) => explorePageSettingKey(source.key, page.title),
+        ),
+      )
       .toList();
+  var totalExploreTitles = ComicSource.all()
+      .expand((source) => source.explorePages.map((page) => page.title))
+      .toSet();
   var totalCategoryPages = ComicSource.all()
       .map((e) => e.categoryData?.key)
       .where((element) => element != null)
@@ -1395,7 +1398,8 @@ void _validatePages() {
       .toList();
 
   for (var page in List.from(explorePages)) {
-    if (!totalExplorePages.contains(page)) {
+    if (!totalExplorePages.contains(page) &&
+        !totalExploreTitles.contains(page)) {
       explorePages.remove(page);
     }
   }
@@ -1425,8 +1429,10 @@ void _addAllPagesWithComicSource(ComicSource source) {
 
   if (source.explorePages.isNotEmpty) {
     for (var page in source.explorePages) {
-      if (!explorePages.contains(page.title)) {
-        explorePages.add(page.title);
+      final settingKey = explorePageSettingKey(source.key, page.title);
+      if (!explorePages.contains(settingKey) &&
+          !explorePages.contains(page.title)) {
+        explorePages.add(settingKey);
       }
     }
   }
@@ -1528,9 +1534,8 @@ void showSourceUpdateDialog([Map<String, String>? checkedUpdates]) {
     context: App.rootContext,
     builder: (context) => ContentDialog(
       title: "Updates".tl,
-      content: Text(
-        text.isEmpty ? "No updates".tl : text,
-      ).paddingHorizontal(16),
+      content: Text(text.isEmpty ? "No updates".tl : text)
+          .paddingHorizontal(16),
       actions: [
         if (updates.isNotEmpty && stillCurrent)
           FilledButton(
@@ -1912,9 +1917,9 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
                   context: context,
                   title: (item.value['title'] as String).ts(source.key),
                   initialValue: current,
-                  inputValidator: item.value['validator'] == null
-                      ? null
-                      : RegExp(item.value['validator']),
+                  inputValidator: parseComicSourceSettingValidator(
+                    item.value['validator'],
+                  ),
                   onConfirm: (value) {
                     source.data['settings'][key] = value;
                     source.saveData();
@@ -1984,9 +1989,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
             try {
               final ok = await source.reLogin();
               if (!mounted) return;
-              context.showMessage(
-                message: ok ? "Success".tl : "Error".tl,
-              );
+              context.showMessage(message: ok ? "Success".tl : "Error".tl);
             } catch (e, s) {
               Log.error("ComicSourcePage", "Failed to re-login: $e", s);
               if (!mounted) return;
@@ -2436,6 +2439,16 @@ String? extractSourceFileNameFromUrl(String url) {
 }
 
 @visibleForTesting
+RegExp? parseComicSourceSettingValidator(Object? raw) {
+  if (raw == null) return null;
+  try {
+    return RegExp(raw.toString());
+  } catch (e, s) {
+    Log.error("ComicSourcePage", "Invalid setting validator\n$e\n$s");
+    return null;
+  }
+}
+
 bool isLoginWebsiteMatch(String loginWebsite, String currentUrl) {
   final expected = Uri.tryParse(loginWebsite.trim());
   final current = Uri.tryParse(currentUrl.trim());
@@ -2474,11 +2487,9 @@ Future<io.ProcessResult> _openInCodeEditor(String filePath) async {
   if (!App.isWindows) {
     return io.Process.run('code', [filePath], runInShell: false);
   }
-  final resolved = await io.Process.run(
-    'where.exe',
-    ['code.cmd'],
-    runInShell: false,
-  );
+  final resolved = await io.Process.run('where.exe', [
+    'code.cmd',
+  ], runInShell: false);
   if (resolved.exitCode == 0) {
     for (final line in const LineSplitter().convert(
       resolved.stdout.toString(),
@@ -2495,11 +2506,9 @@ Future<io.ProcessResult> _openInCodeEditor(String filePath) async {
     }
   }
   if (RegExp(r'[&|<>^%!"\r\n()]').hasMatch(filePath)) {
-    throw io.ProcessException(
-      'code',
-      [filePath],
-      'Unsafe path for shell launch',
-    );
+    throw io.ProcessException('code', [
+      filePath,
+    ], 'Unsafe path for shell launch');
   }
   return io.Process.run('code.cmd', [filePath], runInShell: true);
 }

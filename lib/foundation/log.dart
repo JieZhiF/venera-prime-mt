@@ -15,6 +15,17 @@ class LogItem {
   toString() => "${level.name} $title $time \n$content\n\n";
 
   LogItem(this.level, this.title, this.content);
+
+  @override
+  bool operator ==(Object other) {
+    return other is LogItem &&
+        other.level == level &&
+        other.title == title &&
+        other.content == content;
+  }
+
+  @override
+  int get hashCode => Object.hash(level, title, content);
 }
 
 enum LogLevel { error, warning, info }

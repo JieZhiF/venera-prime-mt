@@ -19,9 +19,9 @@ class VolumeListener {
 
   void onEvent(event) {
     if (event == 1) {
-      onUp!();
+      onUp?.call();
     } else if (event == 2) {
-      onDown!();
+      onDown?.call();
     }
   }
 

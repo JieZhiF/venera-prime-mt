@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:photo_view/photo_view.dart';
@@ -29,6 +30,7 @@ import 'package:venera/foundation/res.dart';
 import 'package:venera/init.dart';
 import 'package:venera/network/download.dart';
 import 'package:venera/network/cache.dart';
+import 'package:venera/pages/comment_helpers.dart';
 import 'package:venera/pages/favorites/favorites_page.dart';
 import 'package:venera/pages/reader/reader.dart';
 import 'package:venera/utils/file_type.dart';
@@ -37,6 +39,7 @@ import 'package:venera/utils/latest_chapter.dart';
 import 'package:venera/utils/opencc.dart';
 import 'package:venera/utils/tags_translation.dart';
 import 'package:venera/utils/translations.dart';
+
 import 'dart:math' as math;
 
 part 'comments_page.dart';
@@ -566,9 +569,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           ListTile(title: Text("Description".tl)),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: SelectableText(
-              comic.description!.displayText,
-            ).fixWidth(double.infinity),
+            child: SelectableText(comic.description!.displayText)
+                .fixWidth(double.infinity),
           ),
           const SizedBox(height: 16),
           const Divider(),
@@ -899,9 +901,7 @@ Future<Uint8List> readImageProviderBytes(ImageProvider imageProvider) async {
         );
         if (byteData == null) {
           if (!completer.isCompleted) {
-            completer.completeError(
-              StateError('Failed to encode cover image'),
-            );
+            completer.completeError(StateError('Failed to encode cover image'));
           }
           return;
         }
@@ -1162,8 +1162,8 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: queued.contains(i) &&
-                          !widget.downloadedEps.contains(i)
+                  subtitle:
+                      queued.contains(i) && !widget.downloadedEps.contains(i)
                       ? Text("Queued".tl, style: ts.s12)
                       : null,
                   value: downloaded.contains(i) || selected.contains(i),
@@ -1311,9 +1311,9 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
           const Divider(),
           const SizedBox(height: 8),
           Center(
-            child: CircularProgressIndicator(
-              strokeWidth: 2.4,
-            ).fixHeight(24).fixWidth(24),
+            child: CircularProgressIndicator(strokeWidth: 2.4)
+                .fixHeight(24)
+                .fixWidth(24),
           ),
         ],
       ),

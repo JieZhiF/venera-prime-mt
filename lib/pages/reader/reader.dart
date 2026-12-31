@@ -2,7 +2,9 @@ library;
 
 import 'dart:async';
 import 'dart:collection';
+
 import 'package:venera/foundation/chapter_trim.dart';
+
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -39,6 +41,7 @@ import 'package:venera/foundation/reader_orientation.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/res.dart';
 import 'package:venera/network/images.dart';
+import 'package:venera/pages/comment_helpers.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/clipboard_image.dart';
 import 'package:venera/utils/data_sync.dart';
@@ -533,11 +536,15 @@ class _ReaderState extends State<Reader>
       handleVolumeEvent();
     }
     setImageCacheSize();
-    Future.delayed(const Duration(milliseconds: 200), () {
+    _startupReadTimer = Timer(const Duration(milliseconds: 200), () {
+      _startupReadTimer = null;
+      if (!mounted) return;
       LocalFavoritesManager().onRead(cid, type);
       LocalManager().onRead(cid, type);
     });
   }
+
+  Timer? _startupReadTimer;
 
   bool _isInitialized = false;
 
@@ -588,6 +595,9 @@ class _ReaderState extends State<Reader>
     }
     autoPageTurningTimer?.cancel();
     _whiteRefreshOverlayTimer?.cancel();
+    _startupReadTimer?.cancel();
+    _startupReadTimer = null;
+    _flushHistoryUpdate();
     focusNode.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     stopVolumeEvent();
@@ -762,15 +772,29 @@ class _ReaderState extends State<Reader>
       _updateHistoryTimer?.cancel();
       _updateHistoryTimer = Timer(const Duration(seconds: 1), () {
         _updateHistoryTimer = null;
-        unawaited(
-          HistoryManager()
-              .addHistoryAsync(history!)
-              .catchError((Object error, StackTrace stack) {
-                Log.error('History', error, stack);
-              }),
-        );
+        _writeHistory();
       });
     }
+  }
+
+  void _flushHistoryUpdate() {
+    if (_updateHistoryTimer == null) return;
+    _updateHistoryTimer!.cancel();
+    _updateHistoryTimer = null;
+    _writeHistory();
+  }
+
+  void _writeHistory() {
+    final pending = history;
+    if (pending == null) return;
+    unawaited(
+      HistoryManager().addHistoryAsync(pending).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        Log.error('History', error, stack);
+      }),
+    );
   }
 
   ChapterOrder get chapterOrder => ChapterOrder.forComic(cid, type.sourceKey);

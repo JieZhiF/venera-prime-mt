@@ -180,7 +180,10 @@ class _CustomScrollBehavior extends MaterialScrollBehavior {
   const _CustomScrollBehavior();
   @override
   Widget buildScrollbar(
-      BuildContext context, Widget child, ScrollableDetails details) {
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
     return child;
   }
 }
@@ -189,30 +192,40 @@ class _CodeTextEditingController extends TextEditingController {
   _CodeTextEditingController({super.text});
 
   HighlighterTheme? _theme;
+  Highlighter? _highlighter;
+  String? _highlightedText;
+  TextSpan? _highlightedSpan;
 
   Future<void> init(Brightness brightness) async {
     Highlighter.addLanguage('js', _jsGrammer);
     _theme = await HighlighterTheme.loadForBrightness(brightness);
+    _highlighter = Highlighter(language: 'js', theme: _theme!);
+    _highlightedText = null;
+    _highlightedSpan = null;
   }
 
   @override
-  TextSpan buildTextSpan(
-      {required BuildContext context,
-      TextStyle? style,
-      required bool withComposing}) {
-    var highlighter = Highlighter(
-      language: 'js',
-      theme: _theme!,
-    );
-    var result = highlighter.highlight(text);
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
     style = TextStyle(
       height: 1.5,
       fontSize: 14,
       fontFamily: 'Consolas',
       fontFamilyFallback: ['Courier New', 'Roboto Mono', 'monospace'],
     );
+    final highlighter = _highlighter;
+    if (highlighter == null) {
+      return TextSpan(text: text, style: style);
+    }
+    if (_highlightedSpan == null || _highlightedText != text) {
+      _highlightedText = text;
+      _highlightedSpan = highlighter.highlight(text);
+    }
 
-    return mergeTextStyle(result, style);
+    return mergeTextStyle(_highlightedSpan!, style);
   }
 
   TextSpan mergeTextStyle(TextSpan span, TextStyle style) {

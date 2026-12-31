@@ -135,4 +135,40 @@ void main() {
     jar.dispose();
     await directory.delete(recursive: true);
   });
+
+  test('delete matches cookie path including root slash', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'venera-cookie-delete-',
+    );
+    final jar = CookieJarSql('${directory.path}/cookies.db');
+    try {
+      jar.saveFromResponse(Uri.parse('https://example.com/'), [
+        Cookie('root', '1')..path = '/',
+        Cookie('nested', '1')..path = '/foo',
+      ]);
+      jar.delete(Uri.parse('https://example.com/foo/bar'), 'root');
+      expect(
+        jar
+            .loadForRequest(Uri.parse('https://example.com/foo/bar'))
+            .map((cookie) => cookie.name),
+        isNot(contains('root')),
+      );
+      expect(
+        jar
+            .loadForRequest(Uri.parse('https://example.com/foo'))
+            .map((cookie) => cookie.name),
+        contains('nested'),
+      );
+      jar.delete(Uri.parse('https://example.com/foo'), 'nested');
+      expect(
+        jar
+            .loadForRequest(Uri.parse('https://example.com/foo'))
+            .map((cookie) => cookie.name),
+        isNot(contains('nested')),
+      );
+    } finally {
+      jar.dispose();
+      await directory.delete(recursive: true);
+    }
+  });
 }

@@ -51,7 +51,10 @@ void main() {
       expect(JsIpcScope.normalizeDomain('evil.com/path'), isNull);
       expect(JsIpcScope.normalizeDomain('user@example.com'), isNull);
 
-      expect(JsIpcScope.hostMatchesDomain('example.com', 'example.com'), isTrue);
+      expect(
+        JsIpcScope.hostMatchesDomain('example.com', 'example.com'),
+        isTrue,
+      );
       expect(
         JsIpcScope.hostMatchesDomain('api.example.com', '.example.com'),
         isTrue,
@@ -161,11 +164,7 @@ void main() {
           'data': 'pwned',
         },
         {'method': 'delete_data', 'key': sourceB.key, 'data_key': 'token'},
-        {
-          'method': 'load_setting',
-          'key': sourceB.key,
-          'setting_key': 'theme',
-        },
+        {'method': 'load_setting', 'key': sourceB.key, 'setting_key': 'theme'},
         {'method': 'isLogged', 'key': sourceB.key},
       ]) {
         expect(
@@ -254,6 +253,54 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('parseProbe allows constructor data access with a caller key', () {
+      final engine = JsEngine();
+      expect(
+        engine.handleMessageForTesting({
+          'method': 'load_data',
+          'key': sourceA.key,
+          'data_key': 'token',
+        }, scope: JsIpcScope.parseProbe),
+        'token-a',
+      );
+    });
+
+    test('bindSourceScope tightens a parse probe onto one source key', () {
+      final isolated = JsEngine.createIsolated(JsIpcScope.parseProbe);
+      try {
+        isolated.bindSourceScope(JsIpcScope.forSource(sourceA.key));
+        expect(isolated.boundScope?.sourceKey, sourceA.key);
+        expect(
+          isolated.handleMessageForTesting({
+            'method': 'load_data',
+            'key': sourceA.key,
+            'data_key': 'token',
+          }),
+          'token-a',
+        );
+        expect(
+          () => isolated.handleMessageForTesting({
+            'method': 'load_data',
+            'key': sourceB.key,
+            'data_key': 'token',
+          }),
+          throwsA(
+            isA<JsIpcPolicyException>().having(
+              (e) => e.code,
+              'code',
+              'cross_source_access',
+            ),
+          ),
+        );
+        expect(
+          () => isolated.bindSourceScope(JsIpcScope.forSource(sourceB.key)),
+          throwsStateError,
+        );
+      } finally {
+        isolated.dispose();
+      }
     });
 
     test('isolated engine enforces immutable boundScope and does not clear singleton on dispose', () {
@@ -424,37 +471,40 @@ void main() {
           .setMockMethodCallHandler(SystemChannels.platform, null);
     });
 
-    test('denies clipboard read/write by default on shared and scoped engines', () {
-      final engine = JsEngine();
-      for (final msg in const [
-        {'method': 'getClipboard'},
-        {'method': 'setClipboard', 'text': 'hi'},
-      ]) {
-        expect(
-          () => engine.handleMessageForTesting(msg),
-          throwsA(
-            isA<JsIpcPolicyException>().having(
-              (e) => e.code,
-              'code',
-              'clipboard_denied',
+    test(
+      'denies clipboard read/write by default on shared and scoped engines',
+      () {
+        final engine = JsEngine();
+        for (final msg in const [
+          {'method': 'getClipboard'},
+          {'method': 'setClipboard', 'text': 'hi'},
+        ]) {
+          expect(
+            () => engine.handleMessageForTesting(msg),
+            throwsA(
+              isA<JsIpcPolicyException>().having(
+                (e) => e.code,
+                'code',
+                'clipboard_denied',
+              ),
             ),
-          ),
-        );
-        expect(
-          () => engine.handleMessageForTesting(
-            msg,
-            scope: JsIpcScope.forSource('srcA'),
-          ),
-          throwsA(
-            isA<JsIpcPolicyException>().having(
-              (e) => e.code,
-              'code',
-              'clipboard_denied',
+          );
+          expect(
+            () => engine.handleMessageForTesting(
+              msg,
+              scope: JsIpcScope.forSource('srcA'),
             ),
-          ),
-        );
-      }
-    });
+            throwsA(
+              isA<JsIpcPolicyException>().having(
+                (e) => e.code,
+                'code',
+                'clipboard_denied',
+              ),
+            ),
+          );
+        }
+      },
+    );
 
     test('allows clipboard only when explicitly granted statically or by dynamic gesture check', () async {
       final engine = JsEngine();
@@ -462,9 +512,8 @@ void main() {
       final readOnly = JsIpcScope.forSource('srcA', allowClipboardRead: true);
       expect(
         await (engine.handleMessageForTesting({
-              'method': 'getClipboard',
-            }, scope: readOnly)
-            as Future<String?>),
+          'method': 'getClipboard',
+        }, scope: readOnly) as Future<String?>),
         'secret-clipboard',
       );
       expect(
@@ -501,10 +550,9 @@ void main() {
       );
       userGesture = true;
       await (engine.handleMessageForTesting({
-            'method': 'setClipboard',
-            'text': 'with-gesture',
-          }, scope: gestureScope)
-          as Future<void>);
+        'method': 'setClipboard',
+        'text': 'with-gesture',
+      }, scope: gestureScope) as Future<void>);
       expect(
         () => engine.handleMessageForTesting({
           'method': 'getClipboard',

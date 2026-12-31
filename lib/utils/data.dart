@@ -99,13 +99,63 @@ Future<File> exportAppData([
           throw lastError ?? StateError('Unable to read $path');
         }
 
+        void copyFileChunked(File source, File target) {
+          final input = source.openSync();
+          try {
+            target.createSync();
+            final output = target.openSync(mode: FileMode.write);
+            try {
+              while (true) {
+                final bytes = input.readSync(64 * 1024);
+                if (bytes.isEmpty) break;
+                output.writeFromSync(bytes);
+              }
+              output.flushSync();
+            } finally {
+              output.closeSync();
+            }
+          } finally {
+            input.closeSync();
+          }
+        }
+
+        void addSafFile(String name, String path) {
+          final tempDir = Directory.systemTemp.createTempSync(
+            'venera-data-backup-',
+          );
+          final tempFile = File('${tempDir.path}/entry');
+          try {
+            copyFileChunked(File(path), tempFile);
+            zipFile.addFile(name, tempFile.path);
+          } finally {
+            tempDir.deleteSync(recursive: true);
+          }
+        }
+
         void addStableFile(String name, String path, {bool optional = false}) {
           if (!File(path).existsSync()) {
             if (optional) return;
             throw StateError('Backup file does not exist: $path');
           }
-          zipFile.addFileFromBytes(name, readStableFile(path));
-          manifestFiles.add(name);
+          Object? lastError;
+          for (var attempt = 0; attempt < 5; attempt++) {
+            try {
+              if (path.startsWith('android://')) {
+                addSafFile(name, path);
+              } else {
+                zipFile.addFile(name, path);
+              }
+              manifestFiles.add(name);
+              return;
+            } catch (error) {
+              lastError = error;
+              try {
+                zipFile.deleteEntry(name);
+              } catch (_) {}
+              sleep(const Duration(milliseconds: 20));
+            }
+          }
+          throw lastError ?? StateError('Unable to read $path');
         }
 
         void addDatabaseSnapshot(
@@ -360,15 +410,16 @@ Future<List<String>> _validateBackupSources(Directory staging) async {
     }
     if (entity is! File) continue;
     final name = entity.name.toLowerCase();
+    late final List<int> bytes;
     try {
-      await entity.readAsBytes();
+      bytes = await entity.readAsBytes();
     } catch (_) {
       throw const FormatException('Backup source file is unreadable');
     }
     if (name.endsWith('.data')) {
       Object? decoded;
       try {
-        decoded = jsonDecode(await entity.readAsString());
+        decoded = jsonDecode(utf8.decode(bytes));
       } on FormatException {
         // Parser exceptions may include snippets containing credentials.
         throw const FormatException('Source data is not valid JSON');
@@ -376,8 +427,7 @@ Future<List<String>> _validateBackupSources(Directory staging) async {
       if (decoded is! Map) {
         throw const FormatException('Source data must be a JSON object');
       }
-    } else if (name.endsWith('.js') &&
-        (await entity.readAsString()).trim().isEmpty) {
+    } else if (name.endsWith('.js') && utf8.decode(bytes).trim().isEmpty) {
       skipped.add(
         p.relative(entity.path, from: staging.path).replaceAll('\\', '/'),
       );

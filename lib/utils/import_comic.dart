@@ -114,17 +114,10 @@ class ImportComic {
     return _ImportDialogSession(withProgress: withProgress);
   }
 
-  static Future<void> _libraryWork = Future.value();
-
   /// Import, rescan and path changes all mutate the same local library.
   /// Keep them ordered even when their progress views are minimized.
   static Future<T> withLibraryLock<T>(Future<T> Function() action) {
-    final operation = _libraryWork.then((_) => action());
-    _libraryWork = operation.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace __) {},
-    );
-    return operation;
+    return TempCleanup.withLibraryLock(action);
   }
 
   static bool _importing = false;

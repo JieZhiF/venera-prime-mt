@@ -14,10 +14,17 @@ Future<void> writeImageToClipboard(Uint8List imageBytes) async {
       final data = await frame.image.toByteData(
         format: ImageByteFormat.rawRgba,
       );
+      if (data == null) {
+        throw StateError('Failed to read clipboard image bytes');
+      }
       await channel.invokeMethod("writeImageToClipboard", {
         "width": frame.image.width,
         "height": frame.image.height,
-        "data": Uint8List.view(data!.buffer),
+        "data": Uint8List.view(
+          data.buffer,
+          data.offsetInBytes,
+          data.lengthInBytes,
+        ),
       });
     } finally {
       frame?.image.dispose();

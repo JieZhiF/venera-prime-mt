@@ -12,8 +12,11 @@ abstract class OpenCC {
     var txt = utf8.decode(data.buffer.asUint8List());
     _s2t = <int, int>{};
     _t2s = <int, int>{};
-    for (var line in txt.split('\n')) {
-      if (line.isEmpty || line.startsWith('#') || line.length != 2) continue;
+    for (var rawLine in txt.split('\n')) {
+      final line = rawLine.replaceAll('\r', '');
+      if (line.isEmpty || line.startsWith('#') || line.runes.length != 2) {
+        continue;
+      }
       var s = line.runes.elementAt(0);
       var t = line.runes.elementAt(1);
       _s2t[s] = t;

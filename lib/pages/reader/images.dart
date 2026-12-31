@@ -1190,6 +1190,24 @@ class _ContinuousModeState extends State<_ContinuousMode>
   bool _chapterSwipeAllowed = false;
   Offset _chapterSwipeDelta = Offset.zero;
   bool _chapterNavigationPending = false;
+  bool _prepareChapterUpdateScheduled = false;
+
+  void _schedulePrepareChapterUpdate({
+    required bool preparePrev,
+    required bool prepareNext,
+    required int floatingButton,
+  }) {
+    prepareToPrevChapter = preparePrev;
+    prepareToNextChapter = prepareNext;
+    context.readerScaffold.setFloatingButton(floatingButton);
+    if (_prepareChapterUpdateScheduled) return;
+    _prepareChapterUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _prepareChapterUpdateScheduled = false;
+      if (!mounted) return;
+      setState(() {});
+    });
+  }
 
   void _resetChapterSwipe() {
     _chapterSwipeAllowed = false;
@@ -1725,10 +1743,11 @@ class _ContinuousModeState extends State<_ContinuousMode>
             if (!prepareToPrevChapter) {
               jumpToPrevChapter = false;
               jumpToNextChapter = false;
-              context.readerScaffold.setFloatingButton(-1);
-              setState(() {
-                prepareToPrevChapter = true;
-              });
+              _schedulePrepareChapterUpdate(
+                preparePrev: true,
+                prepareNext: false,
+                floatingButton: -1,
+              );
             }
           } else if (scrollController.position.pixels >=
                   scrollController.position.maxScrollExtent &&
@@ -1736,20 +1755,23 @@ class _ContinuousModeState extends State<_ContinuousMode>
             if (!prepareToNextChapter) {
               jumpToPrevChapter = false;
               jumpToNextChapter = false;
-              context.readerScaffold.setFloatingButton(1);
-              setState(() {
-                prepareToNextChapter = true;
-              });
+              _schedulePrepareChapterUpdate(
+                preparePrev: false,
+                prepareNext: true,
+                floatingButton: 1,
+              );
             }
           } else {
-            context.readerScaffold.setFloatingButton(0);
             if (prepareToPrevChapter || prepareToNextChapter) {
               jumpToPrevChapter = false;
               jumpToNextChapter = false;
-              setState(() {
-                prepareToPrevChapter = false;
-                prepareToNextChapter = false;
-              });
+              _schedulePrepareChapterUpdate(
+                preparePrev: false,
+                prepareNext: false,
+                floatingButton: 0,
+              );
+            } else {
+              context.readerScaffold.setFloatingButton(0);
             }
           }
         }
@@ -1961,9 +1983,7 @@ ImageProvider _createImageProviderFromKey(
     reader.cid,
     reader.eid,
     page + reader.chapterPages.offset,
-    enableResize: reader
-        .mode
-        .isContinuous, // For continuous mode, we need to resize the image to improve performance
+    enableResize: reader.mode.isContinuous, // For continuous mode, we need to resize the image to improve performance
   );
 }
 

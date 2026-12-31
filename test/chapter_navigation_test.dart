@@ -55,6 +55,34 @@ void main() {
     expect(nav.next, 1);
   });
 
+  test('chapter cache lookup tries every header variant for the same URL', () {
+    final uri = Uri.parse('https://www.manhuaren.com/m103987/');
+    NetworkCacheManager().setCache(
+      NetworkCache(
+        uri: uri,
+        requestHeaders: const {'cookie': 'session=guest'},
+        responseHeaders: const {},
+        data: '<html>login required</html>',
+        time: DateTime(2026, 1, 2),
+        size: 26,
+      ),
+    );
+    NetworkCacheManager().setCache(
+      NetworkCache(
+        uri: uri,
+        requestHeaders: const {'cookie': 'session=user'},
+        responseHeaders: const {},
+        data: page,
+        time: DateTime(2026, 1, 1),
+        size: page.length,
+      ),
+    );
+    addTearDown(NetworkCacheManager().clear);
+    final nav = ChapterNavigation.fromCache(chapters, 2)!;
+    expect(nav.previous, 3);
+    expect(nav.next, 1);
+  });
+
   test('page links and numeric IDs never imply chapter order', () {
     expect(
       ChapterNavigation.fromHtml('<a href="/m103988/">下一章</a>', chapters, 2),

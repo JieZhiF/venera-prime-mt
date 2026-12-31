@@ -12,6 +12,7 @@ import 'package:pdfrx_engine/pdfrx_engine.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/local.dart';
+import 'package:venera/foundation/log.dart';
 import 'package:venera/utils/error_message.dart';
 import 'package:venera/utils/file_type.dart' show pdfMagicBytes;
 import 'package:venera/utils/io.dart';
@@ -389,8 +390,12 @@ abstract final class PdfImport {
         if (encoded != null && encoded.isNotEmpty) {
           return encoded;
         }
-      } catch (_) {
-        // Fall back to pure-Dart encoder if the platform channel is unavailable.
+        Log.warning(
+          'PDF Import',
+          'Native encodeJpeg fallback: empty encoder result',
+        );
+      } catch (e) {
+        Log.warning('PDF Import', 'Native encodeJpeg fallback: $e');
       }
     }
     return _encodeInIsolate(

@@ -29,7 +29,10 @@ class _MainPageState extends State<MainPage> {
   void to(Widget Function() widget, {bool preventDuplicate = false}) async {
     if (preventDuplicate) {
       var page = widget();
-      if ("/${page.runtimeType}" == _observer.routes.last.toString()) return;
+      if (_observer.routes.isNotEmpty &&
+          "/${page.runtimeType}" == _observer.routes.last.toString()) {
+        return;
+      }
     }
     _navigatorKey!.currentContext!.to(widget);
   }

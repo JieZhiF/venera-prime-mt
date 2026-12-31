@@ -168,174 +168,171 @@ void main() {
   setUpAll(AppTranslation.init);
 
   group('Issue #90: SAF staging cancel cleanup', () {
-    test(
-      'records staged files for existing comics and cleans them on cancel without removing pre-existing pages',
-      () async {
-        final temp = await Directory.systemTemp.createTemp('issue90-saf-');
-        final safBacking = Directory('${temp.path}/saf_backing')..createSync();
-        const safRoot = 'android://saf-root';
-        const comicSafRoot = '$safRoot/comic_existing';
-        final existingCh1 = Directory('${safBacking.path}/comic_existing/ch1')
-          ..createSync(recursive: true);
-        File('${existingCh1.path}/0.jpg').writeAsBytesSync([1, 2, 3, 4]);
+    test('records staged files for existing comics and cleans them on cancel without removing pre-existing pages', () async {
+      final temp = await Directory.systemTemp.createTemp('issue90-saf-');
+      final safBacking = Directory('${temp.path}/saf_backing')..createSync();
+      const safRoot = 'android://saf-root';
+      const comicSafRoot = '$safRoot/comic_existing';
+      final existingCh1 = Directory('${safBacking.path}/comic_existing/ch1')
+        ..createSync(recursive: true);
+      File('${existingCh1.path}/0.jpg').writeAsBytesSync([1, 2, 3, 4]);
 
-        App.dataPath = temp.path;
-        App.cachePath = '${temp.path}/cache';
-        Directory(App.cachePath).createSync(recursive: true);
-        File('${temp.path}/local_path').writeAsStringSync(safRoot);
+      App.dataPath = temp.path;
+      App.cachePath = '${temp.path}/cache';
+      Directory(App.cachePath).createSync(recursive: true);
+      File('${temp.path}/local_path').writeAsStringSync(safRoot);
 
-        final manager = LocalManager();
-        manager.close();
+      final manager = LocalManager();
+      manager.close();
 
-        final source = _TestComicSource('issue90-saf-source');
-        ComicSourceManager().add(source);
+      final source = _TestComicSource('issue90-saf-source');
+      ComicSourceManager().add(source);
 
-        // Mock flutter_saf/metadata channel to inspect backing dir & copy files.
+      // Mock flutter_saf/metadata channel to inspect backing dir & copy files.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('flutter_saf/metadata'),
+            (call) async {
+              if (call.method == 'fileSizes') {
+                final virtualDir = call.arguments as String;
+                final mapped = virtualDir.replaceFirst(
+                  safRoot,
+                  safBacking.path,
+                );
+                final dir = Directory(mapped);
+                final result = <String, int>{};
+                if (dir.existsSync()) {
+                  for (final entity in dir.listSync()) {
+                    if (entity is File) {
+                      result[entity.name] = entity.lengthSync();
+                    }
+                  }
+                }
+                return result;
+              }
+              if (call.method == 'startCopyToSaf') {
+                final args = call.arguments as Map;
+                final src = Directory(args['src'] as String);
+                final dst = Directory(
+                  (args['dst'] as String).replaceFirst(
+                    safRoot,
+                    safBacking.path,
+                  ),
+                );
+                for (final entity in src.listSync(recursive: true)) {
+                  if (entity is File) {
+                    final rel = entity.path.substring(src.path.length + 1);
+                    final target = File('${dst.path}/$rel');
+                    target.parent.createSync(recursive: true);
+                    target.writeAsBytesSync(entity.readAsBytesSync());
+                  }
+                }
+                return 'op-saf-1';
+              }
+              if (call.method == 'copyStatus') {
+                return <String, dynamic>{
+                  'scanning': false,
+                  'totalFiles': 3,
+                  'totalBytes': 12,
+                  'completedFiles': 3,
+                  'completedBytes': 12,
+                  'done': true,
+                  'cancelled': false,
+                  'error': null,
+                };
+              }
+              return null;
+            },
+          );
+
+      forceSafPathForTest = true;
+      addTearDown(() async {
+        forceSafPathForTest = false;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
               const MethodChannel('flutter_saf/metadata'),
-              (call) async {
-                if (call.method == 'fileSizes') {
-                  final virtualDir = call.arguments as String;
-                  final mapped = virtualDir.replaceFirst(
-                    safRoot,
-                    safBacking.path,
-                  );
-                  final dir = Directory(mapped);
-                  final result = <String, int>{};
-                  if (dir.existsSync()) {
-                    for (final entity in dir.listSync()) {
-                      if (entity is File) {
-                        result[entity.name] = entity.lengthSync();
-                      }
-                    }
-                  }
-                  return result;
-                }
-                if (call.method == 'startCopyToSaf') {
-                  final args = call.arguments as Map;
-                  final src = Directory(args['src'] as String);
-                  final dst = Directory(
-                    (args['dst'] as String).replaceFirst(
-                      safRoot,
-                      safBacking.path,
-                    ),
-                  );
-                  for (final entity in src.listSync(recursive: true)) {
-                    if (entity is File) {
-                      final rel = entity.path.substring(src.path.length + 1);
-                      final target = File('${dst.path}/$rel');
-                      target.parent.createSync(recursive: true);
-                      target.writeAsBytesSync(entity.readAsBytesSync());
-                    }
-                  }
-                  return 'op-saf-1';
-                }
-                if (call.method == 'copyStatus') {
-                  return <String, dynamic>{
-                    'scanning': false,
-                    'totalFiles': 3,
-                    'totalBytes': 12,
-                    'completedFiles': 3,
-                    'completedBytes': 12,
-                    'done': true,
-                    'cancelled': false,
-                    'error': null,
-                  };
-                }
-                return null;
-              },
+              null,
             );
+        manager.close();
+        await temp.delete(recursive: true);
+      });
 
-        forceSafPathForTest = true;
-        addTearDown(() async {
-          forceSafPathForTest = false;
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(
-                const MethodChannel('flutter_saf/metadata'),
-                null,
-              );
-          manager.close();
-          await temp.delete(recursive: true);
-        });
+      // Prepare staging batch: duplicate 0.jpg in ch1, new 1.jpg in ch1, new ch2/0.jpg.
+      final batchDir = Directory('${temp.path}/staging_batch')..createSync();
+      final ch1Dir = Directory('${batchDir.path}/ch1')..createSync();
+      File('${ch1Dir.path}/0.jpg').writeAsBytesSync([9, 9, 9]);
+      File('${ch1Dir.path}/1.jpg').writeAsBytesSync([5, 6, 7]);
+      final ch2Dir = Directory('${batchDir.path}/ch2')..createSync();
+      File('${ch2Dir.path}/0.jpg').writeAsBytesSync([8, 8, 8]);
 
-        // Prepare staging batch: duplicate 0.jpg in ch1, new 1.jpg in ch1, new ch2/0.jpg.
-        final batchDir = Directory('${temp.path}/staging_batch')..createSync();
-        final ch1Dir = Directory('${batchDir.path}/ch1')..createSync();
-        File('${ch1Dir.path}/0.jpg').writeAsBytesSync([9, 9, 9]);
-        File('${ch1Dir.path}/1.jpg').writeAsBytesSync([5, 6, 7]);
-        final ch2Dir = Directory('${batchDir.path}/ch2')..createSync();
-        File('${ch2Dir.path}/0.jpg').writeAsBytesSync([8, 8, 8]);
-
-        await IOOverrides.runWithIOOverrides(() async {
-          await manager.init();
-          final task = ImagesDownloadTask.fromJson({
-            'type': 'ImagesDownloadTask',
-            'source': source.key,
+      await IOOverrides.runWithIOOverrides(() async {
+        await manager.init();
+        final task = ImagesDownloadTask.fromJson({
+          'type': 'ImagesDownloadTask',
+          'source': source.key,
+          'comicId': 'c90',
+          'comic': {
+            'sourceKey': source.key,
             'comicId': 'c90',
-            'comic': {
-              'sourceKey': source.key,
-              'comicId': 'c90',
-              'title': 'Existing Comic',
-              'cover': '',
-              'tags': <String, dynamic>{},
-              'chapters': {'ch1': 'Ch 1', 'ch2': 'Ch 2'},
-            },
-            'chapters': ['ch1', 'ch2'],
-            'path': comicSafRoot,
-            'createdDirectory': false,
-            'cover': 'file://$comicSafRoot/cover.jpg',
-          })!;
-          manager.downloadingTasks.add(task);
+            'title': 'Existing Comic',
+            'cover': '',
+            'tags': <String, dynamic>{},
+            'chapters': {'ch1': 'Ch 1', 'ch2': 'Ch 2'},
+          },
+          'chapters': ['ch1', 'ch2'],
+          'path': comicSafRoot,
+          'createdDirectory': false,
+          'cover': 'file://$comicSafRoot/cover.jpg',
+        })!;
+        manager.downloadingTasks.add(task);
 
-          await task.flushBatchDirToSafForTest(batchDir.path);
+        await task.flushBatchDirToSafForTest(batchDir.path);
 
-          final created = List<String>.from(task.toJson()['createdFiles']);
-          final createdDirs = List<String>.from(
-            task.toJson()['createdDirectories'],
-          );
-          expect(createdDirs, contains('$comicSafRoot/ch2'));
-          expect(createdDirs, isNot(contains('$comicSafRoot/ch1')));
-          expect(created, contains('$comicSafRoot/ch1/1.jpg'));
-          expect(created, isNot(contains('$comicSafRoot/ch2/0.jpg')));
-          expect(created, isNot(contains('$comicSafRoot/ch1/0.jpg')));
-
-          expect(
-            File('${safBacking.path}/comic_existing/ch1/1.jpg').existsSync(),
-            isTrue,
-          );
-          expect(
-            File('${safBacking.path}/comic_existing/ch2/0.jpg').existsSync(),
-            isTrue,
-          );
-
-          final removed = Completer<void>();
-          void listener() {
-            if (!manager.downloadingTasks.contains(task) &&
-                !removed.isCompleted) {
-              removed.complete();
-            }
-          }
-
-          manager.addListener(listener);
-          try {
-            task.cancel();
-            await removed.future.timeout(const Duration(seconds: 5));
-          } finally {
-            manager.removeListener(listener);
-          }
-          await manager.saveCurrentDownloadingTasks();
-        }, _VirtualSafIOOverrides(safRoot, safBacking.path));
-
-        // Pre-existing page remains; newly flushed pages and empty ch2 dir are cleaned.
-        expect(File('${existingCh1.path}/0.jpg').existsSync(), isTrue);
-        expect(File('${existingCh1.path}/1.jpg').existsSync(), isFalse);
-        expect(
-          Directory('${safBacking.path}/comic_existing/ch2').existsSync(),
-          isFalse,
+        final created = List<String>.from(task.toJson()['createdFiles']);
+        final createdDirs = List<String>.from(
+          task.toJson()['createdDirectories'],
         );
-      },
-    );
+        expect(createdDirs, contains('$comicSafRoot/ch2'));
+        expect(createdDirs, isNot(contains('$comicSafRoot/ch1')));
+        expect(created, contains('$comicSafRoot/ch1/1.jpg'));
+        expect(created, isNot(contains('$comicSafRoot/ch2/0.jpg')));
+        expect(created, isNot(contains('$comicSafRoot/ch1/0.jpg')));
+
+        expect(
+          File('${safBacking.path}/comic_existing/ch1/1.jpg').existsSync(),
+          isTrue,
+        );
+        expect(
+          File('${safBacking.path}/comic_existing/ch2/0.jpg').existsSync(),
+          isTrue,
+        );
+
+        final removed = Completer<void>();
+        void listener() {
+          if (!manager.downloadingTasks.contains(task) &&
+              !removed.isCompleted) {
+            removed.complete();
+          }
+        }
+
+        manager.addListener(listener);
+        try {
+          task.cancel();
+          await removed.future.timeout(const Duration(seconds: 5));
+        } finally {
+          manager.removeListener(listener);
+        }
+        await manager.saveCurrentDownloadingTasks();
+      }, _VirtualSafIOOverrides(safRoot, safBacking.path));
+
+      // Pre-existing page remains; newly flushed pages and empty ch2 dir are cleaned.
+      expect(File('${existingCh1.path}/0.jpg').existsSync(), isTrue);
+      expect(File('${existingCh1.path}/1.jpg').existsSync(), isFalse);
+      expect(
+        Directory('${safBacking.path}/comic_existing/ch2').existsSync(),
+        isFalse,
+      );
+    });
   });
 
   group('Issue #90: comicInfo / cover / finalize failure recording', () {
@@ -349,179 +346,126 @@ void main() {
       downloadRetryDelayForTest = null;
     });
 
-    test('records comicInfo failure and clears it after retry succeeds', () async {
-      final temp = await Directory.systemTemp.createTemp('issue90-info-');
-      App.dataPath = temp.path;
-      App.cachePath = '${temp.path}/cache';
-      Directory('${temp.path}/cache/cache').createSync(recursive: true);
-      final manager = LocalManager();
-      manager.close();
-      await manager.init();
-
-      var shouldFail = true;
-      final source = _TestComicSource(
-        'issue90-info-src',
-        loadComicInfo: (id) async {
-          if (shouldFail) {
-            return const Res.error('comic info unavailable');
-          }
-          return Res(
-            ComicDetails.fromJson({
-              'sourceKey': 'issue90-info-src',
-              'comicId': id,
-              'title': 'Loaded Comic',
-              'cover': '',
-              'tags': <String, dynamic>{},
-            }),
-          );
-        },
-        loadComicPages: (id, ep) async => const Res.error('stop after info'),
-      );
-      ComicSourceManager().add(source);
-
-      try {
-        final task = ImagesDownloadTask(
-          source: source,
-          comicId: 'c-info',
-          comicTitle: 'Pending',
-        );
-        task.resume();
-        await task.settled;
-
-        expect(task.isError, isTrue);
-        expect(task.failures, hasLength(1));
-        expect(task.failures.single.kind, DownloadFailureKind.comicInfo);
-        expect(task.failures.single.message, contains('comic info unavailable'));
-
-        // Retry with comicInfo succeeding (cover fails next, comicInfo failure cleared).
-        shouldFail = false;
-        task.resume();
-        await task.settled;
-
-        expect(
-          task.failures.where((f) => f.kind == DownloadFailureKind.comicInfo),
-          isEmpty,
-        );
-        expect(
-          task.failures.where((f) => f.kind == DownloadFailureKind.cover),
-          hasLength(1),
-        );
-        await manager.saveCurrentDownloadingTasks();
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      } finally {
-        manager.close();
-        await temp.delete(recursive: true);
-      }
-    });
-
-    test('records finalize failure when completion verification fails', () async {
-      final temp = await Directory.systemTemp.createTemp('issue90-fin-');
-      final storage = Directory('${temp.path}/storage')..createSync();
-      final comicDir = Directory('${storage.path}/comic')..createSync();
-      App.dataPath = temp.path;
-      App.cachePath = temp.path;
-      File('${temp.path}/local_path').writeAsStringSync(storage.path);
-      final manager = LocalManager();
-      manager.close();
-      await manager.init();
-
-      final source = _TestComicSource(
-        'issue90-fin-src',
-        loadComicPages: (id, ep) async => const Res(<String>[]),
-      );
-      ComicSourceManager().add(source);
-
-      try {
-        final task = ImagesDownloadTask.fromJson({
-          'type': 'ImagesDownloadTask',
-          'source': source.key,
-          'comicId': 'c-fin',
-          'comic': {
-            'sourceKey': source.key,
-            'comicId': 'c-fin',
-            'title': 'Empty Images',
-            'cover': '',
-            'tags': <String, dynamic>{},
-          },
-          'path': comicDir.path,
-          'cover': 'file://${comicDir.path}/cover.jpg',
-          'images': {'': <String>[]},
-          'plannedChapterIds': [''],
-          'totalCount': 0,
-        })!;
-
-        // Empty image list triggers _downloadCompletionError during finalize.
-        task.resume();
-        await task.settled;
-
-        expect(task.isError, isTrue);
-        expect(
-          task.failures.any((f) => f.kind == DownloadFailureKind.finalize),
-          isTrue,
-        );
-        await manager.saveCurrentDownloadingTasks();
-      } finally {
-        manager.close();
-        await temp.delete(recursive: true);
-      }
-    });
-  });
-
-  group('Issue #90: optional auto-resume on startup & local delete', () {
     test(
-      'autoResumeDownloadsOnStartup defaults false and controls restoreDownloadingTasks',
+      'records comicInfo failure and clears it after retry succeeds',
       () async {
-        expect(Settings.defaultData()['autoResumeDownloadsOnStartup'], isFalse);
-
-        final temp = await Directory.systemTemp.createTemp('issue90-auto-');
+        final temp = await Directory.systemTemp.createTemp('issue90-info-');
         App.dataPath = temp.path;
-        App.cachePath = temp.path;
+        App.cachePath = '${temp.path}/cache';
+        Directory('${temp.path}/cache/cache').createSync(recursive: true);
         final manager = LocalManager();
         manager.close();
         await manager.init();
 
-        var loadCalled = false;
+        var shouldFail = true;
         final source = _TestComicSource(
-          'issue90-auto-src',
+          'issue90-info-src',
           loadComicInfo: (id) async {
-            loadCalled = true;
-            return const Res.error('probe');
+            if (shouldFail) {
+              return const Res.error('comic info unavailable');
+            }
+            return Res(
+              ComicDetails.fromJson({
+                'sourceKey': 'issue90-info-src',
+                'comicId': id,
+                'title': 'Loaded Comic',
+                'cover': '',
+                'tags': <String, dynamic>{},
+              }),
+            );
           },
+          loadComicPages: (id, ep) async => const Res.error('stop after info'),
         );
         ComicSourceManager().add(source);
-        downloadRetryAttemptsForTest = 1;
-        downloadRetryDelayForTest = (_) => Duration.zero;
 
         try {
-          final taskFile = File('${temp.path}/downloading_tasks.json');
-          taskFile.writeAsStringSync(
-            jsonEncode([
-              ImagesDownloadTask(
-                source: source,
-                comicId: 'c-auto',
-                comicTitle: 'Auto Resume Test',
-              ).toJson(),
-            ]),
+          final task = ImagesDownloadTask(
+            source: source,
+            comicId: 'c-info',
+            comicTitle: 'Pending',
+          );
+          task.resume();
+          await task.settled;
+
+          expect(task.isError, isTrue);
+          expect(task.failures, hasLength(1));
+          expect(task.failures.single.kind, DownloadFailureKind.comicInfo);
+          expect(
+            task.failures.single.message,
+            contains('comic info unavailable'),
           );
 
-          // Default OFF: restore keeps tasks queued without starting them.
-          appdata.settings['autoResumeDownloadsOnStartup'] = false;
-          manager.downloadingTasks.clear();
-          manager.restoreDownloadingTasks();
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          expect(manager.downloadingTasks, hasLength(1));
-          expect(loadCalled, isFalse);
+          // Retry with comicInfo succeeding (cover fails next, comicInfo failure cleared).
+          shouldFail = false;
+          task.resume();
+          await task.settled;
 
-          // Turned ON: restore schedules unfinished non-blocked tasks.
-          appdata.settings['autoResumeDownloadsOnStartup'] = true;
-          manager.downloadingTasks.clear();
-          manager.restoreDownloadingTasks();
-          await manager.downloadingTasks.single.settled;
-          expect(loadCalled, isTrue);
+          expect(
+            task.failures.where((f) => f.kind == DownloadFailureKind.comicInfo),
+            isEmpty,
+          );
+          expect(
+            task.failures.where((f) => f.kind == DownloadFailureKind.cover),
+            hasLength(1),
+          );
+          await manager.saveCurrentDownloadingTasks();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
         } finally {
-          appdata.settings['autoResumeDownloadsOnStartup'] = false;
-          downloadRetryAttemptsForTest = 6;
-          downloadRetryDelayForTest = null;
+          manager.close();
+          await temp.delete(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'records finalize failure when completion verification fails',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('issue90-fin-');
+        final storage = Directory('${temp.path}/storage')..createSync();
+        final comicDir = Directory('${storage.path}/comic')..createSync();
+        App.dataPath = temp.path;
+        App.cachePath = temp.path;
+        File('${temp.path}/local_path').writeAsStringSync(storage.path);
+        final manager = LocalManager();
+        manager.close();
+        await manager.init();
+
+        final source = _TestComicSource(
+          'issue90-fin-src',
+          loadComicPages: (id, ep) async => const Res(<String>[]),
+        );
+        ComicSourceManager().add(source);
+
+        try {
+          final task = ImagesDownloadTask.fromJson({
+            'type': 'ImagesDownloadTask',
+            'source': source.key,
+            'comicId': 'c-fin',
+            'comic': {
+              'sourceKey': source.key,
+              'comicId': 'c-fin',
+              'title': 'Empty Images',
+              'cover': '',
+              'tags': <String, dynamic>{},
+            },
+            'path': comicDir.path,
+            'cover': 'file://${comicDir.path}/cover.jpg',
+            'images': {'': <String>[]},
+            'plannedChapterIds': [''],
+            'totalCount': 0,
+          })!;
+
+          // Empty image list triggers _downloadCompletionError during finalize.
+          task.resume();
+          await task.settled;
+
+          expect(task.isError, isTrue);
+          expect(
+            task.failures.any((f) => f.kind == DownloadFailureKind.finalize),
+            isTrue,
+          );
+          await manager.saveCurrentDownloadingTasks();
+        } finally {
           manager.close();
           await temp.delete(recursive: true);
         }
@@ -529,10 +473,69 @@ void main() {
     );
   });
 
+  group('Issue #90: optional auto-resume on startup & local delete', () {
+    test('autoResumeDownloadsOnStartup defaults false and controls restoreDownloadingTasks', () async {
+      expect(Settings.defaultData()['autoResumeDownloadsOnStartup'], isFalse);
+
+      final temp = await Directory.systemTemp.createTemp('issue90-auto-');
+      App.dataPath = temp.path;
+      App.cachePath = temp.path;
+      final manager = LocalManager();
+      manager.close();
+      await manager.init();
+
+      var loadCalled = false;
+      final source = _TestComicSource(
+        'issue90-auto-src',
+        loadComicInfo: (id) async {
+          loadCalled = true;
+          return const Res.error('probe');
+        },
+      );
+      ComicSourceManager().add(source);
+      downloadRetryAttemptsForTest = 1;
+      downloadRetryDelayForTest = (_) => Duration.zero;
+
+      try {
+        final taskFile = File('${temp.path}/downloading_tasks.json');
+        taskFile.writeAsStringSync(
+          jsonEncode([
+            ImagesDownloadTask(
+              source: source,
+              comicId: 'c-auto',
+              comicTitle: 'Auto Resume Test',
+            ).toJson(),
+          ]),
+        );
+
+        // Default OFF: restore keeps tasks queued without starting them.
+        appdata.settings['autoResumeDownloadsOnStartup'] = false;
+        manager.downloadingTasks.clear();
+        manager.restoreDownloadingTasks();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(manager.downloadingTasks, hasLength(1));
+        expect(loadCalled, isFalse);
+
+        // Turned ON: restore schedules unfinished non-blocked tasks.
+        appdata.settings['autoResumeDownloadsOnStartup'] = true;
+        manager.downloadingTasks.clear();
+        manager.restoreDownloadingTasks();
+        await manager.downloadingTasks.single.settled;
+        expect(loadCalled, isTrue);
+      } finally {
+        appdata.settings['autoResumeDownloadsOnStartup'] = false;
+        downloadRetryAttemptsForTest = 6;
+        downloadRetryDelayForTest = null;
+        await manager.saveCurrentDownloadingTasks();
+        manager.close();
+        await temp.delete(recursive: true);
+      }
+    });
+  });
+
   group('Issue #89: saveFile filename sanitization', () {
     test('sanitizes path separators, illegal chars, and long CJK titles', () {
-      const repro =
-          'HACKING GHOST~除了身体之外毫无价值的学校~/骇灵：高潮夺舍_EP1_P1.webp';
+      const repro = 'HACKING GHOST~除了身体之外毫无价值的学校~/骇灵：高潮夺舍_EP1_P1.webp';
       final sanitized = sanitizeSaveFileName(repro);
       expect(sanitized, isNot(contains('/')));
       expect(sanitized, isNot(contains('\\')));
@@ -547,52 +550,61 @@ void main() {
       expect(utf8.encode(truncated).length, lessThanOrEqualTo(200));
 
       expect(sanitizeSaveFileName('///...///.jpg'), 'file.jpg');
-      expect(sanitizeSaveFileName('a:b*c?d"e<f>g|h.jpeg'), 'a_b_c_d_e_f_g_h.jpeg');
+      expect(
+        sanitizeSaveFileName('a:b*c?d"e<f>g|h.jpeg'),
+        'a_b_c_d_e_f_g_h.jpeg',
+      );
     });
   });
 
   group('Issue #83: RandomComicFilter persistence', () {
-    test('saves, restores, and falls back when folder no longer exists', () async {
-      final temp = await Directory.systemTemp.createTemp('issue83-random-');
-      App.dataPath = temp.path;
-      appdata.implicitData.remove(RandomComicFilter.storageKey);
-
-      try {
-        const filter = RandomComicFilter(
-          collection: RandomComicCollection.favorites,
-          folder: 'Action',
-          status: RandomComicStatus.inProgress,
-        );
-        filter.save();
-
-        final restored = RandomComicFilter.load(const ['Action', 'Sci-Fi']);
-        expect(restored.collection, RandomComicCollection.favorites);
-        expect(restored.folder, 'Action');
-        expect(restored.status, RandomComicStatus.inProgress);
-
-        // Missing folder falls back cleanly to '' (All) without throwing.
-        final fallback = RandomComicFilter.load(const ['Sci-Fi']);
-        expect(fallback.collection, RandomComicCollection.favorites);
-        expect(fallback.folder, '');
-        expect(fallback.status, RandomComicStatus.inProgress);
-
-        // Switching to non-favorites clears persisted folder.
-        const localFilter = RandomComicFilter(
-          collection: RandomComicCollection.local,
-          folder: 'Action',
-          status: RandomComicStatus.completed,
-        );
-        localFilter.save();
-        final restoredLocal = RandomComicFilter.load(const ['Action', 'Sci-Fi']);
-        expect(restoredLocal.collection, RandomComicCollection.local);
-        expect(restoredLocal.folder, '');
-        expect(restoredLocal.status, RandomComicStatus.completed);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      } finally {
+    test(
+      'saves, restores, and falls back when folder no longer exists',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('issue83-random-');
+        App.dataPath = temp.path;
         appdata.implicitData.remove(RandomComicFilter.storageKey);
-        await temp.delete(recursive: true);
-      }
-    });
+
+        try {
+          const filter = RandomComicFilter(
+            collection: RandomComicCollection.favorites,
+            folder: 'Action',
+            status: RandomComicStatus.inProgress,
+          );
+          filter.save();
+
+          final restored = RandomComicFilter.load(const ['Action', 'Sci-Fi']);
+          expect(restored.collection, RandomComicCollection.favorites);
+          expect(restored.folder, 'Action');
+          expect(restored.status, RandomComicStatus.inProgress);
+
+          // Missing folder falls back cleanly to '' (All) without throwing.
+          final fallback = RandomComicFilter.load(const ['Sci-Fi']);
+          expect(fallback.collection, RandomComicCollection.favorites);
+          expect(fallback.folder, '');
+          expect(fallback.status, RandomComicStatus.inProgress);
+
+          // Switching to non-favorites clears persisted folder.
+          const localFilter = RandomComicFilter(
+            collection: RandomComicCollection.local,
+            folder: 'Action',
+            status: RandomComicStatus.completed,
+          );
+          localFilter.save();
+          final restoredLocal = RandomComicFilter.load(const [
+            'Action',
+            'Sci-Fi',
+          ]);
+          expect(restoredLocal.collection, RandomComicCollection.local);
+          expect(restoredLocal.folder, '');
+          expect(restoredLocal.status, RandomComicStatus.completed);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        } finally {
+          appdata.implicitData.remove(RandomComicFilter.storageKey);
+          await temp.delete(recursive: true);
+        }
+      },
+    );
   });
 
   group('Issue #82: LocalComicsPage favorite status filter', () {
@@ -612,9 +624,8 @@ void main() {
           Directory('${storage.path}/fav_dir').createSync();
           Directory('${storage.path}/unfav_dir').createSync();
           File('${storage.path}/fav_dir/cover.png').writeAsBytesSync(pngBytes);
-          File(
-            '${storage.path}/unfav_dir/cover.png',
-          ).writeAsBytesSync(pngBytes);
+          File('${storage.path}/unfav_dir/cover.png')
+              .writeAsBytesSync(pngBytes);
         });
         App.dataPath = temp.path;
         App.cachePath = '${temp.path}/cache';
@@ -724,17 +735,25 @@ void main() {
             const ValueKey('local-fav-filter-menu'),
           );
           expect(favMenuFinder, findsOneWidget);
-          expect(tester.getTopLeft(favMenuFinder).dy, greaterThan(sortFoldersY));
+          expect(
+            tester.getTopLeft(favMenuFinder).dy,
+            greaterThan(sortFoldersY),
+          );
           await tester.tap(favMenuFinder);
           await tester.pumpAndSettle();
         }
 
         await pumpLocalComicsPage();
 
-        // Top menu (...) sits before the category layout (grid_view) button.
-        final menuX = tester.getTopLeft(find.byType(MenuButton).first).dx;
-        final gridViewX = tester.getTopLeft(find.byIcon(Icons.grid_view)).dx;
-        expect(menuX, lessThan(gridViewX));
+        // Category layout lives in the overflow menu, not as a top-bar icon.
+        expect(find.byType(MenuButton), findsWidgets);
+        expect(
+          find.descendant(
+            of: find.byType(Appbar),
+            matching: find.byIcon(Icons.grid_view),
+          ),
+          findsNothing,
+        );
 
         // No inline favorite filter toggle arrow or row exists.
         expect(
@@ -742,7 +761,10 @@ void main() {
           findsNothing,
         );
         expect(find.byKey(const ValueKey('local-fav-chip-all')), findsNothing);
-        expect(find.byKey(const ValueKey('local-fav-filter-all')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('local-fav-filter-all')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey('local-fav-filter-favorited')),
           findsNothing,

@@ -13,7 +13,9 @@ import 'package:venera/foundation/log.dart';
 import 'package:venera/init.dart';
 import 'package:venera/utils/data_sync.dart';
 import 'package:venera/utils/translations.dart';
+
 import '../foundation/global_state.dart';
+
 import 'package:venera/foundation/follow_updates.dart';
 
 class FollowUpdatesWidget extends StatefulWidget {
@@ -195,27 +197,6 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
 
   /// Sort comics by update time in descending order with nulls at the end.
   void sortComics() {
-    DateTime? parseUpdateTime(String value) {
-      var timestamp = value.split("|").first.trim();
-      var parsed = DateTime.tryParse(timestamp);
-      if (parsed != null) return parsed;
-
-      // Some sources use non-padded ISO-like dates (for example
-      // `2026-8-12`), which DateTime.tryParse intentionally rejects.
-      var match = RegExp(
-        r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$',
-      ).firstMatch(timestamp);
-      if (match == null) return null;
-      var year = int.parse(match.group(1)!);
-      var month = int.parse(match.group(2)!);
-      var day = int.parse(match.group(3)!);
-      var hour = int.tryParse(match.group(4) ?? '0') ?? 0;
-      var minute = int.tryParse(match.group(5) ?? '0') ?? 0;
-      var second = int.tryParse(match.group(6) ?? '0') ?? 0;
-      if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-      return DateTime(year, month, day, hour, minute, second);
-    }
-
     allComics.sort((a, b) {
       if (a.updateTime == null && b.updateTime == null) {
         return 0;
@@ -225,8 +206,8 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
         return -1;
       }
       try {
-        var aDate = parseUpdateTime(a.updateTime!);
-        var bDate = parseUpdateTime(b.updateTime!);
+        var aDate = parseFollowUpdateTime(a.updateTime!);
+        var bDate = parseFollowUpdateTime(b.updateTime!);
         if (aDate != null && bDate != null) {
           var comparison = bDate.compareTo(aDate);
           if (comparison != 0) return comparison;
@@ -931,4 +912,52 @@ abstract class FollowUpdatesService {
 void updateFollowUpdatesUI() {
   GlobalState.findOrNull<_FollowUpdatesWidgetState>()?.updateCount();
   GlobalState.findOrNull<_FollowUpdatesPageState>()?.updateComics();
+}
+
+/// Parses source update timestamps, including unpadded dates such as `2026-8-12`.
+/// Invalid calendar dates such as `2026-2-31` are rejected instead of rolling over.
+@visibleForTesting
+DateTime? parseFollowUpdateTime(String value) {
+  var timestamp = value.split("|").first.trim();
+  var match = RegExp(
+    r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$',
+  ).firstMatch(timestamp);
+  if (match != null) {
+    var year = int.parse(match.group(1)!);
+    var month = int.parse(match.group(2)!);
+    var day = int.parse(match.group(3)!);
+    var hour = int.tryParse(match.group(4) ?? '0') ?? 0;
+    var minute = int.tryParse(match.group(5) ?? '0') ?? 0;
+    var second = int.tryParse(match.group(6) ?? '0') ?? 0;
+    if (!_isRealCalendarDate(year, month, day, hour, minute, second)) {
+      return null;
+    }
+    if (timestamp.contains('Z') ||
+        timestamp.contains('+') ||
+        RegExp(r'\d{2}:\d{2}.*-').hasMatch(timestamp)) {
+      return DateTime.tryParse(timestamp);
+    }
+    return DateTime(year, month, day, hour, minute, second);
+  }
+
+  return DateTime.tryParse(timestamp);
+}
+
+bool _isRealCalendarDate(
+  int year,
+  int month,
+  int day,
+  int hour,
+  int minute,
+  int second,
+) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  final date = DateTime(year, month, day, hour, minute, second);
+  return date.year == year &&
+      date.month == month &&
+      date.day == day &&
+      date.hour == hour &&
+      date.minute == minute &&
+      date.second == second;
 }

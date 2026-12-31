@@ -23,6 +23,13 @@ part "image_favorites.dart";
 
 typedef HistoryType = ComicType;
 
+int? _readHistoryGroup(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
+}
+
 abstract mixin class HistoryMixin {
   String get title;
 
@@ -100,7 +107,8 @@ class History implements Comic {
       readEpisode = Set<String>.from(
         (map["readEpisode"] as List<dynamic>?)?.toSet() ?? const <String>{},
       ),
-      maxPage = map["max_page"];
+      maxPage = map["max_page"],
+      group = _readHistoryGroup(map["chapter_group"] ?? map["group"]);
 
   @override
   String toString() {
@@ -117,12 +125,12 @@ class History implements Comic {
       page = row["page"],
       id = row["id"],
       readEpisode = Set<String>.from(
-        (row["readEpisode"] as String)
+        ((row["readEpisode"] as String?) ?? '')
             .split(',')
             .where((element) => element != ""),
       ),
       maxPage = row["max_page"],
-      group = row["chapter_group"];
+      group = _readHistoryGroup(row["chapter_group"]);
 
   @override
   bool operator ==(Object other) {

@@ -208,7 +208,7 @@ void main() {
       expect(find.textContaining('Local'), findsWidgets);
       expect(find.textContaining(updatedLabel), findsOneWidget);
 
-      // Failed size calculation retries on the next update() once directory returns.
+      // Failed size calculation stays unavailable until an explicit refresh.
       final backupDir = '${baseComic.baseDir}_bak';
       await tester.runAsync(() async {
         Directory(baseComic.baseDir).renameSync(backupDir);
@@ -221,6 +221,10 @@ void main() {
         Directory(backupDir).renameSync(baseComic.baseDir);
         local.notifyListeners();
       });
+      await tester.pump();
+      expect(find.textContaining('Unavailable'), findsOneWidget);
+      LocalComicsPage.retryFailedSizeReads();
+      local.notifyListeners();
       final finalLabel = bytesToReadableString(updatedBytes + 8192);
       await pumpUntilText(finalLabel);
       expect(find.textContaining('Local'), findsWidgets);

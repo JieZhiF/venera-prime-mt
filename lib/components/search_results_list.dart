@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:venera/components/components.dart';
@@ -172,35 +173,11 @@ class _SearchResultsListState extends State<SearchResultsList> {
   }
 
   Future<void> _jump() async {
-    final controller = TextEditingController(text: '$_page');
     final page = await showDialog<int>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Jump to page'.tl),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Cancel'.tl),
-          ),
-          FilledButton(
-            onPressed: () {
-              final page = int.tryParse(controller.text);
-              if (page != null && page > 0 && page <= (_maxPage ?? 1000000)) {
-                Navigator.pop(context, page);
-              }
-            },
-            child: Text('Jump'.tl),
-          ),
-        ],
-      ),
+      builder: (context) =>
+          _JumpToPageDialog(initialPage: _page, maxPage: _maxPage ?? 1000000),
     );
-    // The route may still be animating out with its text field mounted.
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (mounted && page != null) _go(page);
   }
 
@@ -359,6 +336,59 @@ class _SearchResultsListState extends State<SearchResultsList> {
               ),
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _JumpToPageDialog extends StatefulWidget {
+  const _JumpToPageDialog({required this.initialPage, required this.maxPage});
+
+  final int initialPage;
+  final int maxPage;
+
+  @override
+  State<_JumpToPageDialog> createState() => _JumpToPageDialogState();
+}
+
+class _JumpToPageDialogState extends State<_JumpToPageDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: '${widget.initialPage}');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final page = int.tryParse(_controller.text);
+    if (page != null && page > 0 && page <= widget.maxPage) {
+      Navigator.pop(context, page);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Jump to page'.tl),
+      content: TextField(
+        controller: _controller,
+        keyboardType: TextInputType.number,
+        autofocus: true,
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel'.tl),
+        ),
+        FilledButton(onPressed: _submit, child: Text('Jump'.tl)),
       ],
     );
   }

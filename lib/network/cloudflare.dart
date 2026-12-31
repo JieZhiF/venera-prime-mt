@@ -14,7 +14,21 @@ import 'cookie_jar.dart';
 class CloudflareException implements DioException {
   final String url;
 
-  CloudflareException(this.url);
+  final RequestOptions _requestOptions;
+
+  final Response? _response;
+
+  final StackTrace _stackTrace;
+
+  CloudflareException(
+    this.url, {
+    RequestOptions? requestOptions,
+    Response? response,
+    StackTrace? stackTrace,
+  }) : _requestOptions =
+           requestOptions ?? response?.requestOptions ?? RequestOptions(),
+       _response = response,
+       _stackTrace = stackTrace ?? StackTrace.empty;
 
   @override
   String toString() {
@@ -28,14 +42,20 @@ class CloudflareException implements DioException {
   }
 
   @override
-  DioException copyWith(
-      {RequestOptions? requestOptions,
-      Response<dynamic>? response,
-      DioExceptionType? type,
-      Object? error,
-      StackTrace? stackTrace,
-      String? message}) {
-    return this;
+  DioException copyWith({
+    RequestOptions? requestOptions,
+    Response<dynamic>? response,
+    DioExceptionType? type,
+    Object? error,
+    StackTrace? stackTrace,
+    String? message,
+  }) {
+    return CloudflareException(
+      url,
+      requestOptions: requestOptions ?? _requestOptions,
+      response: response ?? _response,
+      stackTrace: stackTrace ?? _stackTrace,
+    );
   }
 
   @override
@@ -45,13 +65,13 @@ class CloudflareException implements DioException {
   String? get message => toString();
 
   @override
-  RequestOptions get requestOptions => RequestOptions();
+  RequestOptions get requestOptions => _requestOptions;
 
   @override
-  Response? get response => null;
+  Response? get response => _response;
 
   @override
-  StackTrace get stackTrace => StackTrace.empty;
+  StackTrace get stackTrace => _stackTrace;
 
   @override
   DioExceptionType get type => DioExceptionType.badResponse;
@@ -60,10 +80,27 @@ class CloudflareException implements DioException {
   DioExceptionReadableStringBuilder? stringBuilder;
 }
 
+String? _headerValue(Map<String, dynamic> headers, String name) {
+  final lower = name.toLowerCase();
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == lower) {
+      return entry.value?.toString();
+    }
+  }
+  return null;
+}
+
+String _jsString(Object? value) {
+  if (value == null) return '';
+  if (value is String) return value;
+  return value.toString();
+}
+
 class CloudflareInterceptor extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    if (options.headers['cookie'].toString().contains('cf_clearance')) {
+    final cookie = _headerValue(options.headers, 'cookie');
+    if (cookie != null && cookie.contains('cf_clearance')) {
       options.headers['user-agent'] = appdata.implicitData['ua'] ?? webUA;
     }
     handler.next(options);
@@ -92,7 +129,12 @@ class CloudflareInterceptor extends Interceptor {
 
   CloudflareException? _check(Response response) {
     if (response.headers['cf-mitigated']?.firstOrNull == "challenge") {
-      return CloudflareException(response.requestOptions.uri.toString());
+      return CloudflareException(
+        response.requestOptions.uri.toString(),
+        requestOptions: response.requestOptions,
+        response: response,
+        stackTrace: StackTrace.current,
+      );
     }
     return null;
   }
@@ -123,14 +165,18 @@ void passCloudflare(CloudflareException e, void Function() onFinished) async {
     var webview = DesktopWebview(
       initialUrl: url,
       onTitleChange: (title, controller) async {
-        var head =
-            await controller.evaluateJavascript("document.head.innerHTML") ??
-                "";
-        var body =
-            await controller.evaluateJavascript("document.body.innerHTML") ??
-                "";
-        Log.info("Cloudflare", "Checking head: $head");
-        var isChallenging = head.contains('#challenge-success-text') ||
+        var head = _jsString(
+          await controller.evaluateJavascript("document.head.innerHTML"),
+        );
+        var body = _jsString(
+          await controller.evaluateJavascript("document.body.innerHTML"),
+        );
+        Log.info(
+          "Cloudflare",
+          "Checking challenge page (head ${head.length} chars)",
+        );
+        var isChallenging =
+            head.contains('#challenge-success-text') ||
             head.contains("#challenge-error-text") ||
             head.contains("#challenge-form") ||
             body.contains("challenge-platform") ||
@@ -160,12 +206,18 @@ void passCloudflare(CloudflareException e, void Function() onFinished) async {
   } else {
     bool success = false;
     void check(InAppWebViewController controller) async {
-      var head = await controller.evaluateJavascript(
-          source: "document.head.innerHTML") as String;
-      var body = await controller.evaluateJavascript(
-          source: "document.body.innerHTML") as String;
-      Log.info("Cloudflare", "Checking head: $head");
-      var isChallenging = head.contains('#challenge-success-text') ||
+      var head = _jsString(
+        await controller.evaluateJavascript(source: "document.head.innerHTML"),
+      );
+      var body = _jsString(
+        await controller.evaluateJavascript(source: "document.body.innerHTML"),
+      );
+      Log.info(
+        "Cloudflare",
+        "Checking challenge page (head ${head.length} chars)",
+      );
+      var isChallenging =
+          head.contains('#challenge-success-text') ||
           head.contains("#challenge-error-text") ||
           head.contains("#challenge-form") ||
           body.contains("challenge-platform") ||
@@ -182,7 +234,8 @@ void passCloudflare(CloudflareException e, void Function() onFinished) async {
         }
         var cookies = await controller.getCookies(url) ?? [];
         if (cookies.firstWhereOrNull(
-                (element) => element.name == 'cf_clearance') ==
+              (element) => element.name == 'cf_clearance',
+            ) ==
             null) {
           return;
         }

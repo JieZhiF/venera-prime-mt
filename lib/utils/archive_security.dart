@@ -4,6 +4,7 @@ import 'package:archive/archive.dart' as archive_pkg;
 import 'package:path/path.dart' as path_utils;
 import 'package:flutter_7zip/flutter_7zip.dart' as seven_zip;
 import 'package:zip_flutter/zip_flutter.dart' deferred as zip_flutter;
+import 'sevenz_attributes.dart';
 
 /// Bounded archive extraction used for untrusted downloads and imports.
 ///
@@ -296,6 +297,7 @@ abstract final class ArchiveSecurity {
   }
 
   static Future<void> extract7z(File input, Directory output) async {
+    await preflightSevenZSymlinks(input);
     final archive = seven_zip.SZArchive.open(input.path);
     try {
       final root = path_utils.canonicalize(output.path);
@@ -307,6 +309,7 @@ abstract final class ArchiveSecurity {
         if (!seen.add(target)) {
           throw const FormatException('Archive contains duplicate entry names');
         }
+        _checkExistingPath(root, target);
         if (!entry.isDirectory) {
           if (entry.size < 0 || entry.size > maxSingleFileBytes) {
             throw const FormatException('Archive entry is too large');

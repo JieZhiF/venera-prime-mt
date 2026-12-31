@@ -75,6 +75,11 @@ class NewComicSource extends ComicSource {
 
     // update url
     url = ""
+
+    // [Optional] extra cookie hosts this source may access, besides `url`
+    // and `account.loginWithWebview.url`. Undeclared hosts currently log a
+    // warning and remain allowed.
+    // allowedCookieDomains = ["cdn.example.com"]
 // ...
 }
 ```
@@ -105,6 +110,8 @@ Remove this function if not used.
     account = {
         /**
          * [Optional] login with account and password, return any value to indicate success
+         * Credentials are stored in platform secure storage (flutter_secure_storage)
+         * and excluded from WebDAV sync by default. On Linux, libsecret is required.
          * @param account {string}
          * @param pwd {string}
          * @returns {Promise<any>}

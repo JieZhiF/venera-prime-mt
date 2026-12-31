@@ -93,6 +93,9 @@ class ImageFavoritesEp {
 
   // 是否有封面
   bool get isHasFirstPage {
+    if (imageFavorites.isEmpty) {
+      return false;
+    }
     return imageFavorites[0].page == firstPage;
   }
 
@@ -177,37 +180,46 @@ class ImageFavoritesComic {
   int get hashCode => Object.hash(id, sourceKey);
 
   factory ImageFavoritesComic.fromRow(Row r) {
-    var tempImageFavoritesEp = jsonDecode(r["image_favorites_ep"]);
+    var tempImageFavoritesEp = jsonDecode(
+      (r["image_favorites_ep"] as String?) ?? '[]',
+    );
     List<ImageFavoritesEp> finalImageFavoritesEp = [];
-    tempImageFavoritesEp.forEach((i) {
+    for (final i in tempImageFavoritesEp) {
       List<ImageFavorite> temp = [];
-      i["imageFavorites"].forEach((j) {
-        temp.add(ImageFavorite(
-          j["page"],
-          j["imageKey"],
-          j["isAutoFavorite"],
-          i["eid"],
-          r["id"],
-          i["ep"],
-          r["source_key"],
-          i["epName"],
-        ));
-      });
+      final images = i["imageFavorites"];
+      if (images is List) {
+        for (final j in images) {
+          temp.add(ImageFavorite(
+            j["page"],
+            j["imageKey"] ?? '',
+            j["isAutoFavorite"],
+            i["eid"] ?? '',
+            r["id"] ?? '',
+            i["ep"],
+            r["source_key"] ?? '',
+            i["epName"] ?? '',
+          ));
+        }
+      }
       finalImageFavoritesEp.add(ImageFavoritesEp(
-          i["eid"], i["ep"], temp, i["epName"], i["maxPage"] ?? 1));
-    });
+          i["eid"] ?? '', i["ep"], temp, i["epName"] ?? '', i["maxPage"] ?? 1));
+    }
+    final tagsRaw = r["tags"];
+    final translatedRaw = r["translated_tags"];
+    final timeRaw = r["time"];
+    final otherRaw = r["other"];
     return ImageFavoritesComic(
-      r["id"],
+      r["id"] ?? '',
       finalImageFavoritesEp,
-      r["title"],
-      r["source_key"],
-      r["tags"].split(","),
-      r["translated_tags"].split(","),
-      DateTime.fromMillisecondsSinceEpoch(r["time"]),
-      r["author"],
-      jsonDecode(r["other"]),
-      r["sub_title"],
-      r["max_page"],
+      r["title"] ?? '',
+      r["source_key"] ?? '',
+      tagsRaw is String ? tagsRaw.split(",") : <String>[],
+      translatedRaw is String ? translatedRaw.split(",") : <String>[],
+      DateTime.fromMillisecondsSinceEpoch(timeRaw is int ? timeRaw : 0),
+      r["author"] ?? '',
+      jsonDecode(otherRaw is String && otherRaw.isNotEmpty ? otherRaw : '{}'),
+      r["sub_title"] ?? '',
+      r["max_page"] is int ? r["max_page"] as int : 0,
     );
   }
 }
@@ -341,12 +353,15 @@ class ImageFavoriteManager with ChangeNotifier {
         ['%$keyword%', '%$keyword%', '%$keyword%', '%$keyword%', '%$keyword%'],
       );
     }
-    try {
-      return res.map((e) => ImageFavoritesComic.fromRow(e)).toList();
-    } catch (e, stackTrace) {
-      Log.error("Unhandled Exception", e.toString(), stackTrace);
-      return [];
+    final comics = <ImageFavoritesComic>[];
+    for (final row in res) {
+      try {
+        comics.add(ImageFavoritesComic.fromRow(row));
+      } catch (e, stackTrace) {
+        Log.error("ImageFavorites", e.toString(), stackTrace);
+      }
     }
+    return comics;
   }
 
   void deleteImageFavorite(Iterable<ImageFavorite> imageFavoriteList) {
@@ -365,7 +380,9 @@ class ImageFavoriteManager with ChangeNotifier {
       if (comic == null) {
         continue;
       }
-      var ep = comic.imageFavoritesEp.firstWhereOrNull((e) => e.ep == i.ep);
+      var ep = comic.imageFavoritesEp.firstWhereOrNull(
+        (e) => e.eid == i.eid && e.ep == i.ep,
+      );
       if (ep == null) {
         continue;
       }

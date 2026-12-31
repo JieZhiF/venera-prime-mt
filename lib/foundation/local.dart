@@ -280,9 +280,7 @@ class LocalManager with ChangeNotifier {
 
   static const importBackupMarkerFileName = '.venera_import_backup';
 
-  static final _importBackupDirPattern = RegExp(
-    r'^(.+)_old(?:\(\d+\))?$',
-  );
+  static final _importBackupDirPattern = RegExp(r'^(.+)_old(?:\(\d+\))?$');
 
   static bool isImportBackupDirectoryName(
     String name,
@@ -378,7 +376,10 @@ class LocalManager with ChangeNotifier {
     }
     final siblingDirNames = {for (final child in childDirs) child.name};
     for (final entity in childDirs) {
-      if (await isImportBackupDirectory(entity, siblingNames: siblingDirNames)) {
+      if (await isImportBackupDirectory(
+        entity,
+        siblingNames: siblingDirNames,
+      )) {
         continue;
       }
       try {
@@ -463,8 +464,7 @@ class LocalManager with ChangeNotifier {
       final childDefault = Directory(
         FilePath.join(selectedPath, defaultLibraryFolderName),
       );
-      if (await childDefault.exists() &&
-          await _hasUserContents(childDefault)) {
+      if (await childDefault.exists() && await _hasUserContents(childDefault)) {
         existingLibraryPath = childDefault.path;
       }
     }
@@ -919,7 +919,10 @@ class LocalManager with ChangeNotifier {
       final backup = File(
         '$dbPath.corrupt.${DateTime.now().millisecondsSinceEpoch}',
       );
-      File(dbPath).renameSync(backup.path);
+      final dbFile = File(dbPath);
+      if (dbFile.existsSync()) {
+        dbFile.renameSync(backup.path);
+      }
       _db = sqlite3.open(dbPath);
       _db.execute('''
         CREATE TABLE comics (
@@ -982,9 +985,7 @@ class LocalManager with ChangeNotifier {
       ''',
       [type.value],
     );
-    var maxId = res.isEmpty
-        ? 0
-        : (int.tryParse(res.first[0].toString()) ?? 0);
+    var maxId = res.isEmpty ? 0 : (int.tryParse(res.first[0].toString()) ?? 0);
     if (type == ComicType.local) {
       // Never reuse a local comic ID that still has a reading history entry
       // (for example after deleting only local files while keeping history).
@@ -1200,7 +1201,9 @@ class LocalManager with ChangeNotifier {
     final result = [for (final item in merged) item!];
     if (newItems.isEmpty) return result;
 
-    final pinnedKeys = {for (final p in pinned) (p.$2.id, p.$2.comicType.value)};
+    final pinnedKeys = {
+      for (final p in pinned) (p.$2.id, p.$2.comicType.value),
+    };
     var trailingPinned = 0;
     for (var i = result.length - 1; i >= 0; i--) {
       if (pinnedKeys.contains((result[i].id, result[i].comicType.value))) {
@@ -1285,11 +1288,7 @@ class LocalManager with ChangeNotifier {
           .map((row) => (row['id'] as String, row['comic_type'] as int))
           .toSet();
       if (matchedKeys.isEmpty) return [];
-      final global = getComics(
-        sortType,
-        sizes: sizes,
-        applyManualOrder: true,
-      );
+      final global = getComics(sortType, sizes: sizes, applyManualOrder: true);
       return global
           .where((c) => matchedKeys.contains((c.id, c.comicType.value)))
           .toList();
@@ -1437,9 +1436,9 @@ class LocalManager with ChangeNotifier {
     applyManualOrder: applyManualOrder,
   );
 
-  bool _inLibrary(String dir) => getComics(
-    LocalSortType.timeDesc,
-  ).any((comic) => path_utils.equals(comic.baseDir, dir));
+  bool _inLibrary(String dir) =>
+      getComics(LocalSortType.timeDesc)
+          .any((comic) => path_utils.equals(comic.baseDir, dir));
 
   Future<bool> _isAbandoned(Directory dir) async {
     if (!isManagedPath(dir.path) || !path_utils.equals(dir.parent.path, path)) {
@@ -1587,7 +1586,10 @@ class LocalManager with ChangeNotifier {
           canceled: true,
         );
       }
-      if (await isImportBackupDirectory(entity, siblingNames: siblingDirNames)) {
+      if (await isImportBackupDirectory(
+        entity,
+        siblingNames: siblingDirNames,
+      )) {
         continue;
       }
       comicDirs.add(entity);
@@ -2340,10 +2342,11 @@ class LocalManager with ChangeNotifier {
     _scheduledTaskSave = null;
     // Progress and queue changes can save concurrently. Atomic replacement
     // still needs a single writer for the same target file.
+    final dataPath = App.dataPath;
     final write = _taskSaveTail.then((_) async {
       final tasks = downloadingTasks.map((e) => e.toJson()).toList();
       await atomicWriteString(
-        File(FilePath.join(App.dataPath, 'downloading_tasks.json')),
+        File(FilePath.join(dataPath, 'downloading_tasks.json')),
         jsonEncode(tasks),
       );
     });
@@ -2607,8 +2610,7 @@ class LocalManager with ChangeNotifier {
   ) => Isolate.run(() async {
     var errors = <String>[];
     final saf = root.startsWith('android://');
-    final needsSaf =
-        saf || paths.any((path) => path.startsWith('android://'));
+    final needsSaf = saf || paths.any((path) => path.startsWith('android://'));
     if (needsSaf) {
       await SAFTaskWorker().init();
     }
@@ -2661,9 +2663,7 @@ class LocalManager with ChangeNotifier {
               if (!await dir.exists()) {
                 break;
               }
-              await Future.delayed(
-                Duration(milliseconds: 100 * (attempt + 1)),
-              );
+              await Future.delayed(Duration(milliseconds: 100 * (attempt + 1)));
             }
             if (await dir.exists()) {
               throw FileSystemException(
@@ -2731,19 +2731,15 @@ class LocalManager with ChangeNotifier {
 
   final Map<String, Future<void>> _chapterMapWriteTails = {};
 
-  static String _chapterMapKey(String baseDir) => baseDir.startsWith('android://')
+  static String _chapterMapKey(String baseDir) =>
+      baseDir.startsWith('android://')
       ? baseDir
       : path_utils.canonicalize(baseDir);
 
-  Future<T> _runChapterMapTask<T>(
-    String baseDir,
-    Future<T> Function() action,
-  ) {
+  Future<T> _runChapterMapTask<T>(String baseDir, Future<T> Function() action) {
     final key = _chapterMapKey(baseDir);
     final previous = _chapterMapWriteTails[key] ?? Future<void>.value();
-    final next = previous
-        .catchError((Object _) {})
-        .then((_) => action());
+    final next = previous.catchError((Object _) {}).then((_) => action());
     _chapterMapWriteTails[key] = next;
     return next.whenComplete(() {
       if (identical(_chapterMapWriteTails[key], next)) {
@@ -2781,7 +2777,10 @@ class LocalManager with ChangeNotifier {
     } on FileSystemException {
       // Directory may have been removed concurrently.
     } catch (e, s) {
-      Log.warning('LocalManager', 'Failed to delete $chapterMapFileName: $e\n$s');
+      Log.warning(
+        'LocalManager',
+        'Failed to delete $chapterMapFileName: $e\n$s',
+      );
     }
   }
 

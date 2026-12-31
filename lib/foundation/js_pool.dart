@@ -5,11 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:venera/foundation/js_engine.dart';
 import 'package:venera/foundation/log.dart';
+import 'package:venera/foundation/update_schedule.dart';
 
 class JSPool {
   static final int _maxInstances = 4;
   final List<IsolateJsEngine> _instances = [];
-  Future<void>? _initialization;
+  final _initialization = RetryableInitialization();
 
   static final JSPool _singleton = JSPool._internal();
   factory JSPool() {
@@ -17,13 +18,21 @@ class JSPool {
   }
   JSPool._internal();
 
-  Future<void> init() => _initialization ??= _initialize();
+  Future<void> init() => _initialization.run(_initialize);
 
   Future<void> _initialize() async {
-    var jsInitBuffer = await rootBundle.load("assets/init.js");
-    var jsInit = jsInitBuffer.buffer.asUint8List();
-    for (int i = 0; i < _maxInstances; i++) {
-      _instances.add(IsolateJsEngine(jsInit));
+    try {
+      var jsInitBuffer = await rootBundle.load("assets/init.js");
+      var jsInit = jsInitBuffer.buffer.asUint8List();
+      while (_instances.length < _maxInstances) {
+        _instances.add(IsolateJsEngine(jsInit));
+      }
+    } catch (e) {
+      for (final instance in List<IsolateJsEngine>.from(_instances)) {
+        instance.close();
+      }
+      _instances.clear();
+      rethrow;
     }
   }
 

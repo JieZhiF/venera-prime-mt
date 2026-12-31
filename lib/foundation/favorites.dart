@@ -103,7 +103,7 @@ class FavoriteItem implements Comic {
       id = row["id"],
       coverPath = row["cover_path"],
       time = row["time"] {
-    tags.remove("");
+    tags.removeWhere((e) => e.isEmpty);
   }
 
   @override
@@ -858,10 +858,10 @@ class LocalFavoritesManager with ChangeNotifier {
       if (renameWhenInvalidName) {
         var prevName = name;
         int i = 0;
-        while (existsFolder(i.toString())) {
+        while (existsFolder('$prevName$i')) {
           i++;
         }
-        name = prevName + i.toString();
+        name = '$prevName$i';
       } else {
         throw Exception("Folder is existing");
       }
@@ -1355,9 +1355,14 @@ class LocalFavoritesManager with ChangeNotifier {
     notifyListeners();
   }
 
+  void _deleteCoverCacheIfUnreferenced(String id, ComicType type) {
+    if (!isExist(id, type)) {
+      LocalFavoriteImageProvider.delete(id, type.value);
+    }
+  }
+
   void deleteComicWithId(String folder, String id, ComicType type) {
     final table = _favoriteTable(folder);
-    LocalFavoriteImageProvider.delete(id, type.value);
     _db.execute(
       """
       delete from $table
@@ -1365,21 +1370,21 @@ class LocalFavoritesManager with ChangeNotifier {
     """,
       [id, type.value],
     );
-    if (counts[folder] != null) {
-      counts[folder] = counts[folder]! - 1;
-    } else {
-      counts[folder] = count(folder);
+    final deleted = _db.updatedRows;
+    counts[folder] = count(folder);
+    if (deleted > 0) {
+      reduceHashedId(id, type.value);
+      _deleteCoverCacheIfUnreferenced(id, type);
     }
-    reduceHashedId(id, type.value);
     notifyListeners();
   }
 
   void batchDeleteComics(String folder, List<FavoriteItem> comics) {
     final table = _favoriteTable(folder);
+    final deletedComics = <FavoriteItem>[];
     _db.execute("BEGIN TRANSACTION");
     try {
       for (var comic in comics) {
-        LocalFavoriteImageProvider.delete(comic.id, comic.type.value);
         _db.execute(
           """
           delete from $table
@@ -1387,11 +1392,9 @@ class LocalFavoritesManager with ChangeNotifier {
         """,
           [comic.id, comic.type.value],
         );
-      }
-      if (counts[folder] != null) {
-        counts[folder] = counts[folder]! - comics.length;
-      } else {
-        counts[folder] = count(folder);
+        if (_db.updatedRows > 0) {
+          deletedComics.add(comic);
+        }
       }
     } catch (e) {
       Log.error("Batch Delete Comics", e.toString());
@@ -1399,8 +1402,10 @@ class LocalFavoritesManager with ChangeNotifier {
       return;
     }
     _db.execute("COMMIT");
-    for (var comic in comics) {
+    counts[folder] = count(folder);
+    for (var comic in deletedComics) {
       reduceHashedId(comic.id, comic.type.value);
+      _deleteCoverCacheIfUnreferenced(comic.id, comic.type);
     }
     notifyListeners();
   }
@@ -1636,9 +1641,9 @@ class LocalFavoritesManager with ChangeNotifier {
   List<FavoriteItem> search(String keyword) {
     var keywordList = keyword.split(" ");
     keyword = keywordList.first;
+    keyword = "%$keyword%";
     var comics = <FavoriteItem>{};
     for (var table in folderNames) {
-      keyword = "%$keyword%";
       var res = _db.select(
         """
         SELECT * FROM "$table" 

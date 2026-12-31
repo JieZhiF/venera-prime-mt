@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+
 import 'package:venera/foundation/search_history.dart';
 
 import 'package:flutter/foundation.dart';
@@ -91,12 +92,27 @@ class Appdata with Init {
     searchRecords = SearchHistoryEntry.decode(value);
   }
 
-  Future<void> _saveQueue = Future<void>.value();
+  Future<void>? _saveQueue;
 
-  Future<void> _runSerializedSave(Future<void> Function() action) {
-    final next = _saveQueue.then((_) => action());
-    _saveQueue = next.catchError((_) {});
-    return next;
+  /// Serialize disk writes so a caller outside the current async zone can
+  /// still wait for the previous write to finish.
+  Future<void> _runSerializedSave(Future<void> Function() action) async {
+    final previous = _saveQueue;
+    final done = Completer<void>();
+    _saveQueue = done.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      await action();
+    } finally {
+      if (identical(_saveQueue, done.future)) {
+        _saveQueue = null;
+      }
+      if (!done.isCompleted) {
+        done.complete();
+      }
+    }
   }
 
   static final _invalidSetting = Object();
@@ -232,9 +248,8 @@ class Appdata with Init {
   }
 
   bool isSyncFieldDisabled(String field) {
-    return splitField(
-      settings["disableSyncFields"]?.toString() ?? '',
-    ).contains(field);
+    return splitField(settings["disableSyncFields"]?.toString() ?? '')
+        .contains(field);
   }
 
   void setSyncFieldDisabled(String field, bool disabled) {
@@ -405,12 +420,11 @@ class Appdata with Init {
         restoredCount++;
       }
       if (!raw.containsKey(ReaderOrientationBehavior.settingKey)) {
-        nextSettings[ReaderOrientationBehavior.settingKey] =
-            ReaderOrientationBehavior.fromLegacySettings(
-              rememberOrientation: raw['rememberReaderOrientation'] == true,
-              rememberPerComic:
-                  raw['rememberReaderOrientationPerComic'] == true,
-            ).storageValue;
+        nextSettings[ReaderOrientationBehavior
+            .settingKey] = ReaderOrientationBehavior.fromLegacySettings(
+          rememberOrientation: raw['rememberReaderOrientation'] == true,
+          rememberPerComic: raw['rememberReaderOrientationPerComic'] == true,
+        ).storageValue;
       } else {
         nextSettings[ReaderOrientationBehavior.settingKey] =
             ReaderOrientationBehavior.fromStorage(
@@ -788,6 +802,43 @@ class Settings with ChangeNotifier {
       () => <String, dynamic>{},
     )[key] = value;
     notifyListeners();
+  }
+
+  /// Reads a setting using the same comic / device / global order as the
+  /// reader settings widgets.
+  dynamic readScopedReaderSetting(
+    String key, {
+    String? comicId,
+    String? sourceKey,
+    bool useDeviceSettings = false,
+  }) {
+    if (comicId != null && sourceKey != null) {
+      return getReaderSetting(comicId, sourceKey, key);
+    }
+    if (useDeviceSettings) {
+      return getDeviceReaderSetting(key);
+    }
+    return this[key];
+  }
+
+  /// Writes a setting using the same comic / device / global order as the
+  /// reader settings widgets.
+  void writeScopedReaderSetting(
+    String key,
+    dynamic value, {
+    String? comicId,
+    String? sourceKey,
+    bool useDeviceSettings = false,
+  }) {
+    if (comicId != null && sourceKey != null) {
+      setReaderSetting(comicId, sourceKey, key, value);
+      return;
+    }
+    if (useDeviceSettings) {
+      setDeviceReaderSetting(key, value);
+      return;
+    }
+    this[key] = value;
   }
 
   void resetComicReaderSettings(String key) {

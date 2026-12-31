@@ -26,6 +26,37 @@ List<Map<String, dynamic>> downloadBackupEntries() {
   ];
 }
 
+void _copyFileChunked(File source, File target) {
+  final input = source.openSync();
+  try {
+    target.createSync();
+    final output = target.openSync(mode: FileMode.write);
+    try {
+      while (true) {
+        final bytes = input.readSync(64 * 1024);
+        if (bytes.isEmpty) break;
+        output.writeFromSync(bytes);
+      }
+      output.flushSync();
+    } finally {
+      output.closeSync();
+    }
+  } finally {
+    input.closeSync();
+  }
+}
+
+void _addSafFile(ZipFile zip, String key, File file) {
+  final tempDir = Directory.systemTemp.createTempSync('venera-dl-backup-');
+  final tempFile = File(p.join(tempDir.path, 'entry'));
+  try {
+    _copyFileChunked(file, tempFile);
+    zip.addFile(key, tempFile.path);
+  } finally {
+    tempDir.deleteSync(recursive: true);
+  }
+}
+
 void writeDownloadBackup(ZipFile zip, List<Map<String, dynamic>> entries) {
   for (var i = 0; i < entries.length; i++) {
     final root = entries[i]['root'] as String;
@@ -48,7 +79,7 @@ void writeDownloadBackup(ZipFile zip, List<Map<String, dynamic>> entries) {
             throw const FormatException('Download file exceeds backup limit');
           }
           if (root.startsWith('android://')) {
-            zip.addFileFromBytes(key, file.readAsBytesSync());
+            _addSafFile(zip, key, file);
           } else {
             zip.addFile(key, file.path);
           }

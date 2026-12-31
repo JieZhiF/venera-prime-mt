@@ -379,6 +379,7 @@ class _AppSettingsState extends State<AppSettings> {
         ),
       );
       if (cancelled) return;
+      LocalComicsPage.retryFailedSizeReads();
       LocalComicsPage.clearSizeCache();
       final message = "Found @found comics, @missing missing".tlParams({
         'found': result.discovered,
@@ -692,9 +693,8 @@ class _AppSettingsState extends State<AppSettings> {
         ).toSliver(),
         _CallbackSetting(
           title: "Set New Storage Path".tl,
-          subtitle:
-              "Choose a folder for your local library. Finish or cancel queued downloads before moving."
-                  .tl,
+          subtitle: "Choose a folder for your local library. Finish or cancel queued downloads before moving."
+              .tl,
           actionTitle: "Set".tl,
           callback: () async {
             String? result;
@@ -719,9 +719,8 @@ class _AppSettingsState extends State<AppSettings> {
         ).toSliver(),
         _CallbackSetting(
           title: "Restore default storage path".tl,
-          subtitle:
-              "Switch back to the app's built-in storage folder (faster downloads, cleared on uninstall)."
-                  .tl,
+          subtitle: "Switch back to the app's built-in storage folder (faster downloads, cleared on uninstall)."
+              .tl,
           actionTitle: "Restore".tl,
           callback: () async {
             final defaultPath = await LocalManager().findDefaultPath();
@@ -732,7 +731,11 @@ class _AppSettingsState extends State<AppSettings> {
               );
               return;
             }
-            await _applyStoragePath(context, defaultPath, isDefaultTarget: true);
+            await _applyStoragePath(
+              context,
+              defaultPath,
+              isDefaultTarget: true,
+            );
           },
         ).toSliver(),
         _CallbackSetting(
@@ -758,9 +761,9 @@ class _AppSettingsState extends State<AppSettings> {
           ),
         ).toSliver(),
         const CacheRetentionSetting().toSliver(),
-        const TaskStatusText(
-          taskKey: 'cache-cleanup',
-        ).paddingHorizontal(16).toSliver(),
+        const TaskStatusText(taskKey: 'cache-cleanup')
+            .paddingHorizontal(16)
+            .toSliver(),
         _CallbackSetting(
           title: "Clear Cache".tl,
           actionTitle: "Clear".tl,
@@ -819,9 +822,8 @@ class _AppSettingsState extends State<AppSettings> {
         ).toSliver(),
         _CallbackSetting(
           title: "Export App Data".tl,
-          subtitle:
-              "Backups contain passwords, tokens and cookies. Store them securely and do not share them."
-                  .tl,
+          subtitle: "Backups contain passwords, tokens and cookies. Store them securely and do not share them."
+              .tl,
           callback: () async {
             final includeDownloads = await showDialog<bool>(
               context: context,
@@ -850,12 +852,15 @@ class _AppSettingsState extends State<AppSettings> {
             );
             File? file;
             try {
-              await TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
-                file = await ImportComic.withLibraryLock(
-                  () => exportAppData(false, includeDownloads),
-                );
-                await saveFile(filename: "data.venera", file: file!);
-              });
+              await TempCleanup.runWithActiveTask(
+                TempTaskKind.dataOp,
+                () async {
+                  file = await ImportComic.withLibraryLock(
+                    () => exportAppData(false, includeDownloads),
+                  );
+                  await saveFile(filename: "data.venera", file: file!);
+                },
+              );
             } catch (error) {
               controller.fail(error);
               if (context.mounted) {
@@ -870,9 +875,8 @@ class _AppSettingsState extends State<AppSettings> {
         ).toSliver(),
         _CallbackSetting(
           title: "Import App Data".tl,
-          subtitle:
-              "Import only trusted backups. Saved accounts and login sessions will be restored."
-                  .tl,
+          subtitle: "Import only trusted backups. Saved accounts and login sessions will be restored."
+              .tl,
           callback: () async {
             final file = await selectFile(ext: ['venera', 'picadata']);
             if (file == null || !context.mounted) return;
@@ -889,17 +893,20 @@ class _AppSettingsState extends State<AppSettings> {
             var importResult = const ImportAppDataResult();
             var importedVenera = false;
             try {
-              await TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
-                await file.saveTo(cacheFile.path);
-                if (file.name.endsWith('picadata')) {
-                  await importPicaData(cacheFile);
-                } else {
-                  importedVenera = true;
-                  importResult = await ImportComic.withLibraryLock(
-                    () => importAppDataWithReport(cacheFile),
-                  );
-                }
-              });
+              await TempCleanup.runWithActiveTask(
+                TempTaskKind.dataOp,
+                () async {
+                  await file.saveTo(cacheFile.path);
+                  if (file.name.endsWith('picadata')) {
+                    await importPicaData(cacheFile);
+                  } else {
+                    importedVenera = true;
+                    importResult = await ImportComic.withLibraryLock(
+                      () => importAppDataWithReport(cacheFile),
+                    );
+                  }
+                },
+              );
             } catch (error, stack) {
               controller.fail(error);
               Log.error('Import data', error, stack);
@@ -970,9 +977,8 @@ class _AppSettingsState extends State<AppSettings> {
         ).toSliver(),
         _CallbackSetting(
           title: "Data Sync".tl,
-          subtitle:
-              "WebDAV sync includes source accounts and cookies. Use a trusted HTTPS server."
-                  .tl,
+          subtitle: "WebDAV sync includes source accounts and cookies. Use a trusted HTTPS server."
+              .tl,
           callback: () async {
             showWebdavSettings(context);
           },
@@ -1114,10 +1120,7 @@ Future<String?> _confirmOverwriteNewerRemote(
   );
 }
 
-Future<String?> _showWebdavPostScanDialog(
-  BuildContext context,
-  String url,
-) {
+Future<String?> _showWebdavPostScanDialog(BuildContext context, String url) {
   return showDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -1154,9 +1157,8 @@ Future<bool> _promptAndSyncWebdavAfterQr(
     appdata.implicitData['webdavAutoSync'] = false;
     appdata.writeImplicitData();
     context.showMessage(
-      message:
-          "WebDAV configuration imported (auto-sync paused to prevent overwriting remote backups)."
-              .tl,
+      message: "WebDAV configuration imported (auto-sync paused to prevent overwriting remote backups)."
+          .tl,
     );
     return true;
   }
@@ -1166,8 +1168,8 @@ Future<bool> _promptAndSyncWebdavAfterQr(
   while (true) {
     final loading = showLoadingDialog(
       App.rootContext,
-      message: (chosen == 'upload' ? 'Uploading data...' : 'Downloading data...')
-          .tl,
+      message:
+          (chosen == 'upload' ? 'Uploading data...' : 'Downloading data...').tl,
       trackTask: false,
     );
     Res<bool> res;
@@ -1214,8 +1216,8 @@ Future<bool> _promptAndSyncWebdavAfterQr(
       appdata.writeImplicitData();
     }
     context.showMessage(
-      message: (chosen == 'upload' ? 'Upload completed' : 'Download completed')
-          .tl,
+      message:
+          (chosen == 'upload' ? 'Upload completed' : 'Download completed').tl,
     );
     return true;
   }
@@ -1568,9 +1570,9 @@ class _LogsPageState extends State<LogsPage> {
                     children: [
                       Container(
                         decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.surfaceContainerHighest,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
                           borderRadius: const BorderRadius.all(
                             Radius.circular(16),
                           ),

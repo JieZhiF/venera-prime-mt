@@ -113,7 +113,8 @@ class FileDownloader {
   Future<void> _prepareFile() async {
     var file = File(savePath);
     if (await file.exists()) {
-      if (file.lengthSync() == _fileSize &&
+      if (_fileSize > 0 &&
+          file.lengthSync() == _fileSize &&
           File("$savePath.download").existsSync()) {
         _file = await file.open(mode: FileMode.append);
         return;
@@ -124,27 +125,85 @@ class FileDownloader {
 
     await file.create(recursive: true);
     _file = await file.open(mode: FileMode.append);
-    await _file!.truncate(_fileSize);
+    if (_fileSize > 0) {
+      await _file!.truncate(_fileSize);
+    }
   }
 
-  Future<void> _createTasks() async {
-    var res = await _dio.head(url, cancelToken: _cancelToken);
-    if (res.statusCode == null ||
-        res.statusCode! < 200 ||
-        res.statusCode! >= 400) {
-      throw Exception('Download HEAD failed with status ${res.statusCode}');
+  Future<void> _probeWithGet() async {
+    final response = await _dio.get<ResponseBody>(
+      url,
+      cancelToken: _cancelToken,
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: {..._identityHeaders, 'Range': 'bytes=0-0'},
+        validateStatus: (status) =>
+            status != null && status >= 200 && status < 400,
+      ),
+    );
+    try {
+      // Cancel immediately so a server that ignores Range cannot force the
+      // probe to download the whole archive before the real transfer starts.
+      await response.data?.stream.listen(null).cancel();
+    } catch (_) {
+      // Probe body is discarded after headers are read.
     }
-    var length = res.headers["content-length"]?.first;
-    _fileSize = int.tryParse(length ?? '') ?? 0;
-    if (_fileSize <= 0) {
-      throw Exception('Download response has no valid Content-Length');
+    final contentRange = response.headers.value('content-range');
+    final rangeMatch = contentRange == null
+        ? null
+        : RegExp(r'^bytes\s+\d+-\d+/(\d+|\*)$').firstMatch(contentRange);
+    if (response.statusCode == 206 &&
+        rangeMatch != null &&
+        rangeMatch.group(1) != '*') {
+      _fileSize = int.parse(rangeMatch.group(1)!);
+      _rangeSupported = _fileSize > 0;
+      return;
     }
+    _fileSize =
+        int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
     _rangeSupported =
-        res.headers.value('accept-ranges')?.toLowerCase() == 'bytes';
+        response.headers.value('accept-ranges')?.toLowerCase() == 'bytes' &&
+        _fileSize > 0;
+  }
+
+  static const _identityHeaders = {'Accept-Encoding': 'identity'};
+
+  Future<void> _createTasks() async {
+    Response? res;
+    try {
+      res = await _dio.head(
+        url,
+        cancelToken: _cancelToken,
+        options: Options(
+          headers: _identityHeaders,
+          validateStatus: (status) =>
+              status != null && (status < 400 || status == 405),
+        ),
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode != 405) rethrow;
+      res = e.response;
+    }
+
+    var length = res?.headers.value('content-length');
+    _fileSize = int.tryParse(length ?? '') ?? 0;
+    final headOk =
+        res != null &&
+        res.statusCode != null &&
+        res.statusCode! >= 200 &&
+        res.statusCode! < 400;
+    if (!headOk || res.statusCode == 405 || _fileSize <= 0) {
+      await _probeWithGet();
+    } else {
+      _rangeSupported =
+          res.headers.value('accept-ranges')?.toLowerCase() == 'bytes';
+    }
 
     await _prepareFile();
 
-    if (File("$savePath.download").existsSync()) {
+    if (_fileSize > 0 &&
+        _rangeSupported &&
+        File("$savePath.download").existsSync()) {
       await _readStatus();
       _currentBytes = _blocks.fold<int>(
         0,
@@ -195,7 +254,7 @@ class FileDownloader {
         return;
       }
 
-      if (!_rangeSupported) {
+      if (!_rangeSupported || _fileSize <= 0) {
         final singleTask = _downloadSingleStream();
         _activeDownloads.add(singleTask);
         try {
@@ -209,13 +268,13 @@ class FileDownloader {
           return;
         }
         await File("$savePath.download").deleteIfExists();
-        resultStream.add(DownloadingStatus(_fileSize, _fileSize, 0, true));
+        resultStream.add(DownloadingStatus(_currentBytes, _fileSize, 0, true));
         resultStream.close();
         return;
       }
 
       // check if file is downloaded
-      if (_currentBytes >= _fileSize) {
+      if (_fileSize > 0 && _currentBytes >= _fileSize) {
         await _closeFile();
         await File("$savePath.download").deleteIfExists();
         resultStream.add(DownloadingStatus(_fileSize, _fileSize, 0, true));
@@ -301,7 +360,10 @@ class FileDownloader {
     _currentBytes = 0;
     final response = await _dio.get<ResponseBody>(
       url,
-      options: Options(responseType: ResponseType.stream),
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: _identityHeaders,
+      ),
       cancelToken: _cancelToken,
     );
     if (_canceled) return;
@@ -319,10 +381,13 @@ class FileDownloader {
       _currentBytes += chunk.length;
     }
     if (_canceled) return;
-    if (_currentBytes != _fileSize) {
+    if (_fileSize > 0 && _currentBytes != _fileSize) {
       throw Exception(
         'Download size mismatch: expected $_fileSize, got $_currentBytes',
       );
+    }
+    if (_fileSize <= 0) {
+      _fileSize = _currentBytes;
     }
   }
 

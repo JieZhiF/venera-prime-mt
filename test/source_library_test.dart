@@ -51,6 +51,22 @@ void main() {
           ),
           throwsStateError,
         );
+        await expectLater(
+          ComicSourceLibraryManager.bindUnassignedSource(
+            sourceKey: 'fixture',
+            libraryId: 'a',
+            sourceFileName: '../remote.js',
+          ),
+          throwsArgumentError,
+        );
+        await expectLater(
+          ComicSourceLibraryManager.bindUnassignedSource(
+            sourceKey: 'fixture',
+            libraryId: 'a',
+            sourceFileName: r'..\remote.js',
+          ),
+          throwsArgumentError,
+        );
         ComicSourceManager().setUpdateUrl(
           'fixture',
           'https://old.test/source.js',

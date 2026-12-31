@@ -274,11 +274,11 @@ class _IOSBackGestureDetectorState extends State<IOSBackGestureDetector> {
   bool _isPointerInHorizontalScrollable(Offset globalPosition) {
     final HitTestResult result = HitTestResult();
     final binding = WidgetsBinding.instance;
-    binding.hitTestInView(
-      result,
-      globalPosition,
-      binding.platformDispatcher.implicitView!.viewId,
-    );
+    final view = binding.platformDispatcher.implicitView;
+    if (view == null) {
+      return false;
+    }
+    binding.hitTestInView(result, globalPosition, view.viewId);
 
     for (final entry in result.path) {
       final target = entry.target;
@@ -374,6 +374,7 @@ class _BackSwipeRecognizer extends OneSequenceGestureRecognizer {
   bool _accepted = false;
   bool _startedInHorizontal = false;
   bool _startedNearLeftEdge = false;
+  int? _pointer;
 
   VelocityTracker? _velocityTracker;
 
@@ -382,6 +383,7 @@ class _BackSwipeRecognizer extends OneSequenceGestureRecognizer {
   @override
   void addPointer(PointerDownEvent event) {
     startTrackingPointer(event.pointer);
+    _pointer = event.pointer;
     _startGlobal = event.position;
     _accepted = false;
 
@@ -460,7 +462,11 @@ class _BackSwipeRecognizer extends OneSequenceGestureRecognizer {
   }
 
   void _reset() {
-    stopTrackingPointer(0);
+    final pointer = _pointer;
+    if (pointer != null) {
+      stopTrackingPointer(pointer);
+    }
+    _pointer = null;
     _accepted = false;
     _startGlobal = null;
     _startedInHorizontal = false;

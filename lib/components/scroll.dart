@@ -26,9 +26,7 @@ class SmoothCustomScrollView extends StatelessWidget {
           slivers: [
             ...slivers,
             SliverPadding(
-              padding: EdgeInsets.only(
-                bottom: context.padding.bottom,
-              ),
+              padding: EdgeInsets.only(bottom: context.padding.bottom),
             ),
           ],
         );
@@ -38,14 +36,17 @@ class SmoothCustomScrollView extends StatelessWidget {
 }
 
 class SmoothScrollProvider extends StatefulWidget {
-  const SmoothScrollProvider(
-      {super.key, this.controller, required this.builder});
+  const SmoothScrollProvider({
+    super.key,
+    this.controller,
+    required this.builder,
+  });
 
   final ScrollController? controller;
 
   final Widget Function(BuildContext, ScrollController, ScrollPhysics) builder;
 
-  static bool get isMouseScroll => _SmoothScrollProviderState._isMouseScroll;
+  static bool get isMouseScroll => App.isDesktop;
 
   @override
   State<SmoothScrollProvider> createState() => _SmoothScrollProviderState();
@@ -58,7 +59,7 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
 
   double? _futurePosition;
 
-  static bool _isMouseScroll = App.isDesktop;
+  late bool _isMouseScroll = App.isDesktop;
 
   late int id;
 
@@ -152,17 +153,17 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
           }
           _controller
               .animateTo(
-            _futurePosition!,
-            duration: duration,
-            curve: Curves.linear,
-          )
+                _futurePosition!,
+                duration: duration,
+                curve: Curves.linear,
+              )
               .then((_) {
-            if (!mounted || !_controller.hasClients) return;
-            var current = _controller.position.pixels;
-            if (current == target && current == _futurePosition) {
-              _futurePosition = null;
-            }
-          });
+                if (!mounted || !_controller.hasClients) return;
+                var current = _controller.position.pixels;
+                if (current == target && current == _futurePosition) {
+                  _futurePosition = null;
+                }
+              });
         }
       },
       child: ScrollState._(
@@ -214,8 +215,8 @@ class ScrollState extends InheritedWidget {
   final void Function(int id) onChildInactive;
 
   static ScrollState of(BuildContext context) {
-    final ScrollState? provider =
-        context.dependOnInheritedWidgetOfExactType<ScrollState>();
+    final ScrollState? provider = context
+        .dependOnInheritedWidgetOfExactType<ScrollState>();
     return provider!;
   }
 
@@ -260,6 +261,8 @@ class _AppScrollBarState extends State<AppScrollBar> {
   double viewHeight = 0;
 
   final _scrollIndicatorSize = App.isDesktop ? 36.0 : 54.0;
+
+  final _thumbMargin = App.isDesktop ? 8.0 : 0.0;
 
   late final VerticalDragGestureRecognizer _dragGestureRecognizer;
 
@@ -326,7 +329,9 @@ class _AppScrollBarState extends State<AppScrollBar> {
     }
     var offset = details.primaryDelta!;
     var positionOffset =
-        offset / (viewHeight - _scrollIndicatorSize) * (maxExtent - minExtent);
+        offset /
+        (viewHeight - _scrollIndicatorSize - _thumbMargin * 2) *
+        (maxExtent - minExtent);
     _scrollController.jumpTo(
       (position + positionOffset).clamp(minExtent, maxExtent),
     );
@@ -374,14 +379,16 @@ class _AppScrollBarState extends State<AppScrollBar> {
         var scrollHeight = (maxExtent - minExtent);
         var height = constrains.maxHeight - widget.topPadding;
         viewHeight = height;
-        var top = scrollHeight == 0
-            ? 0.0
-            : (position - minExtent) /
-                  scrollHeight *
-                  (height - _scrollIndicatorSize);
-        top = top.clamp(
+        final travel = (height - _scrollIndicatorSize - _thumbMargin * 2).clamp(
           0.0,
-          (height - _scrollIndicatorSize).clamp(0.0, double.infinity),
+          double.infinity,
+        );
+        var top = scrollHeight == 0
+            ? _thumbMargin
+            : _thumbMargin + (position - minExtent) / scrollHeight * travel;
+        top = top.clamp(
+          _thumbMargin,
+          (_thumbMargin + travel).clamp(_thumbMargin, double.infinity),
         );
         final label = _isDragging ? widget.dragLabelBuilder?.call() : null;
         return Stack(
@@ -420,38 +427,42 @@ class _AppScrollBarState extends State<AppScrollBar> {
                   ),
                 ),
               ),
-            if (scrollHeight > 0 && height > _scrollIndicatorSize)
+            if (scrollHeight > 0 &&
+                height > _scrollIndicatorSize + _thumbMargin * 2)
               Positioned(
                 top: top + widget.topPadding,
                 right: 0,
-                child: AnimatedOpacity(
-                  opacity: _isVisible ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 200),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    onEnter: (_) => _showScrollbar(),
-                    onExit: (_) => _scheduleHide(),
-                    child: Listener(
-                      behavior: HitTestBehavior.translucent,
-                      onPointerDown: (event) {
-                        _dragGestureRecognizer.addPointer(event);
-                      },
-                      child: SizedBox(
-                        width: _scrollIndicatorSize / 2,
-                        height: _scrollIndicatorSize,
-                        child: CustomPaint(
-                          painter: _ScrollIndicatorPainter(
-                            backgroundColor: context.colorScheme.surface,
-                            shadowColor: context.colorScheme.shadow,
+                child: IgnorePointer(
+                  ignoring: !_isVisible && !_isDragging,
+                  child: AnimatedOpacity(
+                    opacity: _isVisible ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 200),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      onEnter: (_) => _showScrollbar(),
+                      onExit: (_) => _scheduleHide(),
+                      child: Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: (event) {
+                          _dragGestureRecognizer.addPointer(event);
+                        },
+                        child: SizedBox(
+                          width: _scrollIndicatorSize / 2,
+                          height: _scrollIndicatorSize,
+                          child: CustomPaint(
+                            painter: _ScrollIndicatorPainter(
+                              backgroundColor: context.colorScheme.surface,
+                              shadowColor: context.colorScheme.shadow,
+                            ),
+                            child: Column(
+                              children: [
+                                const Spacer(),
+                                Icon(Icons.arrow_drop_up, size: 18),
+                                Icon(Icons.arrow_drop_down, size: 18),
+                                const Spacer(),
+                              ],
+                            ).paddingLeft(4),
                           ),
-                          child: Column(
-                            children: [
-                              const Spacer(),
-                              Icon(Icons.arrow_drop_up, size: 18),
-                              Icon(Icons.arrow_drop_down, size: 18),
-                              const Spacer(),
-                            ],
-                          ).paddingLeft(4),
                         ),
                       ),
                     ),
@@ -480,10 +491,7 @@ class _ScrollIndicatorPainter extends CustomPainter {
     var path = Path()
       ..moveTo(size.width, 0)
       ..lineTo(size.width, size.height)
-      ..arcToPoint(
-        Offset(size.width, 0),
-        radius: Radius.circular(size.width),
-      );
+      ..arcToPoint(Offset(size.width, 0), radius: Radius.circular(size.width));
     canvas.drawShadow(path, shadowColor, 2, true);
     var backgroundPaint = Paint()
       ..color = backgroundColor
@@ -491,10 +499,7 @@ class _ScrollIndicatorPainter extends CustomPainter {
     path = Path()
       ..moveTo(size.width, 0)
       ..lineTo(size.width, size.height)
-      ..arcToPoint(
-        Offset(size.width, 0),
-        radius: Radius.circular(size.width),
-      );
+      ..arcToPoint(Offset(size.width, 0), radius: Radius.circular(size.width));
     canvas.drawPath(path, backgroundPaint);
   }
 

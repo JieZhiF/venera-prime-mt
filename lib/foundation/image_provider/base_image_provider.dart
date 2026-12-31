@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:ui' as ui show Codec;
 import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera/foundation/cache_manager.dart';
@@ -65,6 +66,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
       };
 
       Uint8List? data;
+      var failures = 0;
 
       while (data == null && !stop) {
         try {
@@ -82,16 +84,14 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
           if (e.toString().contains("Invalid Status Code: 403")) {
             rethrow;
           }
-          if (e.toString().contains("handshake")) {
-            if (retryTime < 5) {
-              retryTime = 5;
-            }
-          }
-          retryTime <<= 1;
-          if (retryTime > (1 << 3) || stop) {
+          failures++;
+          final handshake = e.toString().contains("handshake");
+          final maxFailures = handshake ? 5 : 3;
+          retryTime = 1 << failures;
+          if (failures > maxFailures || stop) {
             rethrow;
           }
-          await Future.delayed(Duration(seconds: retryTime));
+          await _delayUnlessStopped(Duration(seconds: retryTime), () => stop);
         }
       }
 
@@ -118,13 +118,14 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
         await CacheManager().delete(diskCacheKey);
         if (data.length < 2 * 1024) {
           // data is too short, it's likely that the data is text, not image
+          String? text;
           try {
-            var text = const Utf8Codec(
-              allowMalformed: false,
-            ).decoder.convert(data);
+            text = const Utf8Codec(allowMalformed: false).decoder.convert(data);
+          } on FormatException {
+            text = null;
+          }
+          if (text != null) {
             throw Exception("Expected image data, but got text: $text");
-          } catch (e) {
-            // ignore
           }
         }
         rethrow;
@@ -166,6 +167,28 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
   bool get enableResize => false;
   bool get limitTextureSize => false;
+
+  static Future<void> _delayUnlessStopped(
+    Duration duration,
+    bool Function() isStopped,
+  ) async {
+    final end = DateTime.now().add(duration);
+    while (DateTime.now().isBefore(end)) {
+      if (isStopped()) {
+        throw const _ImageLoadingStopException();
+      }
+      final remaining = end.difference(DateTime.now());
+      final slice = remaining < const Duration(milliseconds: 50)
+          ? remaining
+          : const Duration(milliseconds: 50);
+      if (slice > Duration.zero) {
+        await Future.delayed(slice);
+      }
+    }
+    if (isStopped()) {
+      throw const _ImageLoadingStopException();
+    }
+  }
 }
 
 typedef FileDecoderCallback = Future<ui.Codec> Function(Uint8List);

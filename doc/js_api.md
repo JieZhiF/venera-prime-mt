@@ -115,7 +115,7 @@ Send a PATCH request and return the response as a string.
 
 ### `Network.setCookies(url: string, cookies: Cookie[]): void`
 
-Set cookies for a specific url.
+Set cookies for a specific url. Policy errors (when enforced by an active `JsIpcScope`) are returned/rejected.
 
 ### `Network.getCookies(url: string): Cookie[]`
 
@@ -123,7 +123,7 @@ Get cookies for a specific url.
 
 ### `Network.deleteCookies(url: string): void`
 
-Delete cookies for a specific url.
+Delete cookies for a specific url. Policy errors (when enforced by an active `JsIpcScope`) are returned/rejected.
 
 ### `fetch`
 
@@ -470,7 +470,7 @@ class ComicSource {
     }
 
     /**
-     * save data
+     * save data (keys `'setting'` and `'settings'` are write-protected)
      * @param {string} dataKey
      * @param data
      */
@@ -484,7 +484,7 @@ class ComicSource {
     }
 
     /**
-     * delete data
+     * delete data (keys `'setting'` and `'settings'` are write-protected)
      * @param {string} dataKey
      */
     deleteData(dataKey) {
@@ -511,3 +511,10 @@ class ComicSource {
     static sources = {}
 }
 ```
+
+## IPC Security Notes
+
+- `saveData` / `deleteData` protect both `'setting'` and `'settings'` keys from modification by scripts.
+- Clipboard IPC (`getClipboard` / `setClipboard`) is **default-deny** unless explicitly permitted by the active `JsIpcScope`.
+- Background `compute(...)` worker isolates (`IsolateJsEngine`) run under `JsIpcScope.computeSandbox()` (no source data, cookie, or clipboard access).
+- `ComicSourceParser` loads each comic source onto `JsEngine.createIsolated(scope)` with a Dart-enforced `sourceKey`. Cookie domains are collected from `url`, `account.loginWithWebview.url`, and optional `allowedCookieDomains`; undeclared hosts currently emit `Log.warning` and remain allowed until hard enforcement is enabled.

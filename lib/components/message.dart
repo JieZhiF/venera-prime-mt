@@ -21,7 +21,11 @@ void showToast({
 
   state?.addOverlay(newEntry);
 
-  Timer(Duration(seconds: seconds ?? 2), () => state?.remove(newEntry));
+  final timer = Timer(
+    Duration(seconds: seconds ?? 2),
+    () => state?.remove(newEntry),
+  );
+  state?.trackToastTimer(newEntry, timer);
 }
 
 class _ToastOverlay extends StatelessWidget {
@@ -112,6 +116,8 @@ class OverlayWidgetState extends State<OverlayWidget> {
 
   var entries = <OverlayEntry>[];
 
+  final _toastTimers = <OverlayEntry, Timer>{};
+
   void addOverlay(OverlayEntry entry) {
     if (overlayKey.currentState != null) {
       overlayKey.currentState!.insert(entry);
@@ -119,17 +125,40 @@ class OverlayWidgetState extends State<OverlayWidget> {
     }
   }
 
+  void trackToastTimer(OverlayEntry entry, Timer timer) {
+    _toastTimers[entry] = timer;
+  }
+
+  void _cancelToastTimer(OverlayEntry entry) {
+    _toastTimers.remove(entry)?.cancel();
+  }
+
   void remove(OverlayEntry entry) {
+    _cancelToastTimer(entry);
     if (entries.remove(entry)) {
       entry.remove();
     }
   }
 
   void removeAll() {
+    for (var timer in _toastTimers.values) {
+      timer.cancel();
+    }
+    _toastTimers.clear();
     for (var entry in entries) {
       entry.remove();
     }
     entries.clear();
+  }
+
+  @override
+  void dispose() {
+    for (var timer in _toastTimers.values) {
+      timer.cancel();
+    }
+    _toastTimers.clear();
+    entries.clear();
+    super.dispose();
   }
 
   @override
@@ -231,6 +260,7 @@ class LoadingDialogController extends ChangeNotifier {
     task?.finish();
     task?.onCancel = null;
     _dismissView();
+    notifyListeners();
   }
 
   /// Preserve a failure in the task center, then dismiss this progress view.
@@ -266,6 +296,13 @@ class LoadingDialogController extends ChangeNotifier {
     }
   }
 
+  /// Marks the dialog view as gone without finishing the operation.
+  void markViewClosed() {
+    if (viewClosed) return;
+    viewClosed = true;
+    notifyListeners();
+  }
+
   /// Closing only the view keeps progress, callbacks and task ownership alive.
   void minimize() => _dismissView();
 
@@ -274,6 +311,7 @@ class LoadingDialogController extends ChangeNotifier {
     final closeView = _closeDialog;
     _closeDialog = null;
     closeView?.call();
+    notifyListeners();
   }
 
   void setProgress(double? value) {
@@ -366,7 +404,7 @@ LoadingDialogController showLoadingDialog(
   };
   navigator.push(route).then((_) {
     controller._closeDialog = null;
-    controller.viewClosed = true;
+    controller.markViewClosed();
     // With background mode, Back/X/barrier dismiss only the view. Otherwise
     // dismissal is a real cancel only when the operation supplied a callback.
     if (!controller.closed && !allowBackground && canCancel) {

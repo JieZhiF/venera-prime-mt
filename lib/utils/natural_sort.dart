@@ -2,19 +2,25 @@
 ///
 /// The comparison is case-insensitive and treats each run of digits as a
 /// number, so `page2` comes before `page10`.
+final _naturalParts = RegExp(r'(\d+|\D+)');
+
 int naturalCompare(String left, String right) {
-  final leftParts = RegExp(r'(\d+|\D+)').allMatches(left);
-  final rightParts = RegExp(r'(\d+|\D+)').allMatches(right);
-  final leftList = leftParts.map((m) => m.group(0)!).toList();
-  final rightList = rightParts.map((m) => m.group(0)!).toList();
+  final leftList = _naturalParts
+      .allMatches(left)
+      .map((m) => m.group(0)!)
+      .toList();
+  final rightList = _naturalParts
+      .allMatches(right)
+      .map((m) => m.group(0)!)
+      .toList();
   final length = leftList.length < rightList.length
       ? leftList.length
       : rightList.length;
   for (var i = 0; i < length; i++) {
     final a = leftList[i];
     final b = rightList[i];
-    final aNumber = int.tryParse(a);
-    final bNumber = int.tryParse(b);
+    final aNumber = BigInt.tryParse(a);
+    final bNumber = BigInt.tryParse(b);
     final result = aNumber != null && bNumber != null
         ? aNumber.compareTo(bNumber)
         : a.toLowerCase().compareTo(b.toLowerCase());

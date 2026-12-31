@@ -15,7 +15,7 @@ export "widget_utils.dart";
 export "context.dart";
 
 class _App {
-  final version = "2.9.2-MT";
+  final version = "2.9.3-MT";
 
   bool get isAndroid => Platform.isAndroid;
 
@@ -43,12 +43,38 @@ class _App {
       deviceLocale = const Locale("zh", "TW");
     }
     if (appdata.settings['language'] != 'system') {
-      return Locale(
-        appdata.settings['language'].split('-')[0],
-        appdata.settings['language'].split('-')[1],
-      );
+      final parsed = _localeFromLanguageTag(appdata.settings['language']);
+      if (parsed != null) {
+        return parsed;
+      }
     }
     return deviceLocale;
+  }
+
+  /// Parse a language tag without assuming a country subtag is present.
+  /// Known tags match [main.dart]; other tags keep a country code when given.
+  static Locale? _localeFromLanguageTag(Object? language) {
+    if (language is! String || language.isEmpty || language == 'system') {
+      return null;
+    }
+    return switch (language) {
+      'zh-CN' => const Locale('zh', 'CN'),
+      'zh-TW' => const Locale('zh', 'TW'),
+      'en-US' => const Locale('en', 'US'),
+      _ => () {
+        final parts = language
+            .split('-')
+            .where((part) => part.isNotEmpty)
+            .toList();
+        if (parts.isEmpty) {
+          return null;
+        }
+        if (parts.length == 1) {
+          return Locale(parts.first);
+        }
+        return Locale(parts.first, parts[1]);
+      }(),
+    };
   }
 
   late String dataPath;

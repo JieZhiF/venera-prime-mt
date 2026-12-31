@@ -60,7 +60,10 @@ class _LocalFavoritesSettingsState extends State<LocalFavoritesSettings> {
           },
         ).toSliver(),
         ListenableBuilder(
-          listenable: appdata.settings,
+          listenable: Listenable.merge([
+            appdata.settings,
+            LocalFavoritesManager(),
+          ]),
           builder: (context, _) {
             final folders = LocalFavoritesManager().folderNames;
             final current = FavoriteSettings.defaultFolder;
@@ -114,7 +117,10 @@ class _LocalFavoritesSettingsState extends State<LocalFavoritesSettings> {
           },
         ).toSliver(),
         ListenableBuilder(
-          listenable: appdata.settings,
+          listenable: Listenable.merge([
+            appdata.settings,
+            LocalFavoritesManager(),
+          ]),
           builder: (context, _) {
             final folders = LocalFavoritesManager().folderNames;
             final current = FavoriteSettings.followFolder;

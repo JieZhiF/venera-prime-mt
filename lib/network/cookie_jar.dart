@@ -249,14 +249,19 @@ class CookieJarSql {
 
   void delete(Uri uri, String name) {
     var acceptedDomains = _getAcceptedDomains(uri.host);
+    final requestUri = uri.path.isEmpty ? uri.replace(path: '/') : uri;
     for (var domain in acceptedDomains) {
-      _db.execute(
-        '''
+      for (final cookie in _loadWithDomain(domain)) {
+        if (cookie.name != name) continue;
+        if (!_checkPathMatch(requestUri, cookie.path)) continue;
+        _db.execute(
+          '''
         DELETE FROM cookies
         WHERE name = ? AND domain = ? AND path = ?;
       ''',
-        [name, domain, uri.path],
-      );
+          [cookie.name, cookie.domain, cookie.path],
+        );
+      }
     }
   }
 
@@ -318,6 +323,17 @@ class CookieManagerSql extends Interceptor {
     return null;
   }
 
+  static List<String> _setCookieHeaders(Headers headers) {
+    final values = <String>[];
+    headers.map.forEach((key, value) {
+      final lower = key.toLowerCase();
+      if (lower == 'set-cookie' || lower == 'set-cookie2') {
+        values.addAll(value);
+      }
+    });
+    return values;
+  }
+
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     final existingKey = _findCookieHeaderKey(options.headers);
@@ -352,7 +368,7 @@ class CookieManagerSql extends Interceptor {
     }
     cookieJar.saveFromResponseCookieHeader(
       response.realUri,
-      response.headers["set-cookie"] ?? [],
+      _setCookieHeaders(response.headers),
     );
     handler.next(response);
   }

@@ -65,7 +65,8 @@ class HomePage extends StatelessWidget {
       slivers: [
         SliverPadding(padding: EdgeInsets.only(top: context.padding.top)),
         for (final id in layout.order)
-          if (!layout.hidden.contains(id) || id == 'sync')
+          if ((!layout.hidden.contains(id) || id == 'sync') &&
+              (modules.containsKey(id) || layout.folders.containsKey(id)))
             SliverVisibility(
               key: ValueKey(id),
               visible: !layout.hidden.contains(id),
@@ -205,16 +206,16 @@ class _RandomComicAction extends StatelessWidget {
                     status: status,
                   ).save();
                   final candidates = switch (collection) {
-                    RandomComicCollection.history => RandomComicPicker.history(),
+                    RandomComicCollection.history =>
+                      RandomComicPicker.history(),
                     RandomComicCollection.local => RandomComicPicker.local(),
                     RandomComicCollection.favorites =>
                       RandomComicPicker.favorites(
                         folder.isEmpty ? null : folder,
                       ),
                   };
-                  Navigator.of(
-                    context,
-                  ).pop(RandomComicPicker.pick(candidates, status: status));
+                  Navigator.of(context)
+                      .pop(RandomComicPicker.pick(candidates, status: status));
                 },
               ),
             ],
@@ -575,9 +576,9 @@ class _SyncDataWidgetState extends State<_SyncDataWidget>
                   ? 'Upload queued'.tl
                   : 'Uploading data...'.tl,
             ),
-            trailing: const CircularProgressIndicator(
-              strokeWidth: 2,
-            ).fixWidth(18).fixHeight(18),
+            trailing: const CircularProgressIndicator(strokeWidth: 2)
+                .fixWidth(18)
+                .fixHeight(18),
           ),
         ),
       );
@@ -604,15 +605,10 @@ class _SyncDataWidgetState extends State<_SyncDataWidget>
                   InkWell(
                     borderRadius: BorderRadius.circular(16),
                     onTap: () {
-                      final message = DataSync()
-                          .lastError!
+                      final message = DataSync().lastError!
                           .replaceFirst(DataSync.remoteNewerPrefix, '')
                           .trim();
-                      showDialogMessage(
-                        App.rootContext,
-                        "Error".tl,
-                        message,
-                      );
+                      showDialogMessage(App.rootContext, "Error".tl, message);
                     },
                     child: Container(
                       padding: const EdgeInsets.symmetric(
@@ -1039,93 +1035,93 @@ class _ImportComicsWidgetState extends State<_ImportComicsWidget> {
         }
       },
       child: ContentDialog(
-      dismissible: true,
-      title: "Import Comics".tl,
-      content: loading
-          ? SizedBox(
-              width: 600,
-              height: height,
-              child: const Center(child: CircularProgressIndicator()),
-            )
-          : RadioGroup<int>(
-              groupValue: type,
-              onChanged: (value) {
-                setState(() {
-                  type = value ?? type;
-                  if (type == 7) {
-                    selectedFolder = null;
-                  }
-                });
-              },
-              child: Column(
-                key: key,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(width: 600),
-                  ...List.generate(importMethods.length, (index) {
-                    return RadioListTile<int>(
-                      title: Text(importMethods[index]),
-                      value: index,
-                    );
-                  }),
-                  if (type != 6 && type != 7)
-                    ListTile(
-                      title: Text("Add to favorites".tl),
-                      trailing: Select(
-                        current: selectedFolder,
-                        values: folders,
-                        minWidth: 112,
-                        onTap: (v) {
+        dismissible: true,
+        title: "Import Comics".tl,
+        content: loading
+            ? SizedBox(
+                width: 600,
+                height: height,
+                child: const Center(child: CircularProgressIndicator()),
+              )
+            : RadioGroup<int>(
+                groupValue: type,
+                onChanged: (value) {
+                  setState(() {
+                    type = value ?? type;
+                    if (type == 7) {
+                      selectedFolder = null;
+                    }
+                  });
+                },
+                child: Column(
+                  key: key,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(width: 600),
+                    ...List.generate(importMethods.length, (index) {
+                      return RadioListTile<int>(
+                        title: Text(importMethods[index]),
+                        value: index,
+                      );
+                    }),
+                    if (type != 6 && type != 7)
+                      ListTile(
+                        title: Text("Add to favorites".tl),
+                        trailing: Select(
+                          current: selectedFolder,
+                          values: folders,
+                          minWidth: 112,
+                          onTap: (v) {
+                            setState(() {
+                              selectedFolder = folders[v];
+                            });
+                          },
+                        ),
+                      ).paddingHorizontal(8),
+                    if (!App.isIOS &&
+                        !App.isMacOS &&
+                        (type == 0 || type == 1 || type == 6))
+                      CheckboxListTile(
+                        enabled: true,
+                        title: Text("Copy to app local path".tl),
+                        value: copyToLocalFolder,
+                        onChanged: (v) {
                           setState(() {
-                            selectedFolder = folders[v];
+                            copyToLocalFolder = !copyToLocalFolder;
                           });
                         },
-                      ),
-                    ).paddingHorizontal(8),
-                  if (!App.isIOS &&
-                      !App.isMacOS &&
-                      (type == 0 || type == 1 || type == 6))
-                    CheckboxListTile(
-                      enabled: true,
-                      title: Text("Copy to app local path".tl),
-                      value: copyToLocalFolder,
-                      onChanged: (v) {
-                        setState(() {
-                          copyToLocalFolder = !copyToLocalFolder;
-                        });
-                      },
-                    ).paddingHorizontal(8),
-                  const SizedBox(height: 8),
-                  Text(info).paddingHorizontal(24),
-                ],
+                      ).paddingHorizontal(8),
+                    const SizedBox(height: 8),
+                    Text(info).paddingHorizontal(24),
+                  ],
+                ),
               ),
+        actions: [
+          Button.text(
+            child: Row(
+              children: [
+                Icon(
+                  Icons.help_outline,
+                  size: 18,
+                  color: context.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Text("help".tl),
+              ],
             ),
-      actions: [
-        Button.text(
-          child: Row(
-            children: [
-              Icon(
-                Icons.help_outline,
-                size: 18,
-                color: context.colorScheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Text("help".tl),
-            ],
+            onPressed: () {
+              launchUrlString(
+                "https://github.com/venera-app/venera/blob/master/doc/import_comic.md",
+              );
+            },
+          ).fixWidth(90).paddingRight(8),
+          Button.filled(
+            isLoading: loading,
+            onPressed: selectAndImport,
+            child: Text("Select".tl),
           ),
-          onPressed: () {
-            launchUrlString(
-              "https://github.com/venera-app/venera/blob/master/doc/import_comic.md",
-            );
-          },
-        ).fixWidth(90).paddingRight(8),
-        Button.filled(
-          isLoading: loading,
-          onPressed: selectAndImport,
-          child: Text("Select".tl),
-        ),
-      ],
-    ),
+        ],
+      ),
     );
   }
 
@@ -1270,9 +1266,9 @@ class _ComicSourceWidgetState extends State<_ComicSourceWidget> {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.secondaryContainer,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .secondaryContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -1298,9 +1294,9 @@ class _ComicSourceWidgetState extends State<_ComicSourceWidget> {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.secondaryContainer,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .secondaryContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(e),
@@ -1487,9 +1483,9 @@ class _ImageFavoritesState extends State<ImageFavorites> {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.secondaryContainer,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .secondaryContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -1640,7 +1636,7 @@ class __ChartLineState extends State<_ChartLine>
   Widget build(BuildContext context) {
     var text = widget.text;
     var enableTranslation =
-        App.locale.countryCode == 'CN' && widget.enableTranslation;
+        App.locale.languageCode == 'zh' && widget.enableTranslation;
     if (enableTranslation) {
       text = text.translateTagsToCN;
     }

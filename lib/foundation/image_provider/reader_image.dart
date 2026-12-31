@@ -1,4 +1,5 @@
 import 'dart:async' show Future;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -6,8 +7,10 @@ import 'package:venera/foundation/js_engine.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/network/images.dart';
 import 'package:venera/utils/io.dart';
+
 import 'base_image_provider.dart';
 import 'reader_image.dart' as image_provider;
+
 import 'package:venera/foundation/appdata.dart';
 
 class ReaderImageProvider
@@ -37,6 +40,67 @@ class ReaderImageProvider
 
   @override
   bool get limitTextureSize => defaultTargetPlatform == TargetPlatform.android;
+
+  static String? _cachedProcessingScript;
+  static JSInvokable? _cachedProcessingFunc;
+  static int _processingFuncRefs = 0;
+  static final _retiredProcessingFuncs = <JSInvokable>[];
+
+  static void _destroyProcessingFunc(JSInvokable? func) {
+    if (func == null) return;
+    try {
+      func.destroy();
+    } catch (_) {}
+  }
+
+  static void _retireProcessingFunc(JSInvokable? func) {
+    if (func == null) return;
+    if (_processingFuncRefs > 0) {
+      _retiredProcessingFuncs.add(func);
+      return;
+    }
+    _destroyProcessingFunc(func);
+  }
+
+  static JSInvokable? _compiledProcessingFunc(String script) {
+    if (_cachedProcessingFunc != null && _cachedProcessingScript == script) {
+      return _cachedProcessingFunc;
+    }
+    _retireProcessingFunc(_cachedProcessingFunc);
+    _cachedProcessingFunc = null;
+    _cachedProcessingScript = script;
+    final func = JsEngine().runCode('''
+          (() => {
+            $script
+            return typeof processImage === 'function' ? processImage : null;
+          })()
+        ''');
+    if (func is JSInvokable) {
+      func.dup();
+      _cachedProcessingFunc = func;
+      return func;
+    }
+    return null;
+  }
+
+  static JSInvokable? _acquireProcessingFunc(String script) {
+    final func = _compiledProcessingFunc(script);
+    if (func != null) {
+      _processingFuncRefs++;
+    }
+    return func;
+  }
+
+  static void _releaseProcessingFunc() {
+    if (_processingFuncRefs > 0) {
+      _processingFuncRefs--;
+    }
+    if (_processingFuncRefs > 0) return;
+    for (final retired in _retiredProcessingFuncs) {
+      _destroyProcessingFunc(retired);
+    }
+    _retiredProcessingFuncs.clear();
+  }
 
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
@@ -73,18 +137,12 @@ class ReaderImageProvider
     if (appdata.settings['enableCustomImageProcessing']) {
       final script =
           appdata.settings['customImageProcessing']?.toString() ?? '';
+      final func = _acquireProcessingFunc(script);
+      if (func == null) {
+        return imageBytes;
+      }
       try {
-        final func = JsEngine().runCode('''
-          (() => {
-            $script
-            return typeof processImage === 'function' ? processImage : null;
-          })()
-        ''');
-        if (func is! JSInvokable) {
-          return imageBytes;
-        }
-        var autoFreeFunc = JSAutoFreeFunction(func);
-        var result = autoFreeFunc([imageBytes, cid, eid, page, sourceKey]);
+        var result = func([imageBytes, cid, eid, page, sourceKey]);
         if (result is Uint8List) {
           imageBytes = result;
         } else if (result is Future) {
@@ -142,6 +200,8 @@ class ReaderImageProvider
         }
       } catch (e, s) {
         Log.error('Custom Image Processing', 'Failed to process image: $e', s);
+      } finally {
+        _releaseProcessingFunc();
       }
     }
     checkStop();

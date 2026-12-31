@@ -50,17 +50,26 @@ class _ExplorePageState extends State<ExplorePage>
     final result = <String, (ComicSource, ExplorePageData)>{};
     for (final source in ComicSource.all()) {
       for (final page in source.explorePages) {
-        result.putIfAbsent(page.title, () => (source, page));
+        result[explorePageSettingKey(source.key, page.title)] = (source, page);
       }
     }
     return result;
+  }
+
+  List<String> resolvePages(
+    List<String> stored,
+    Map<String, (ComicSource, ExplorePageData)> definitions,
+  ) {
+    return resolveExplorePageSettingKeys(stored, {
+      for (final entry in definitions.entries) entry.key: entry.value.$2.title,
+    });
   }
 
   void onSettingsChanged() {
     if (!mounted) return;
     var explorePages = List<String>.from(appdata.settings["explore_pages"]);
     final definitions = readPageDefinitions();
-    explorePages = explorePages.where(definitions.containsKey).toList();
+    explorePages = resolvePages(explorePages, definitions);
     if (!pages.isEqualTo(explorePages)) {
       final selectedPage = pages.isEmpty ? null : pages[controller.index];
       final selectedIndex = explorePages.indexOf(selectedPage ?? '');
@@ -100,13 +109,12 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   void initState() {
-    pages = List<String>.from(appdata.settings["explore_pages"]);
     pageDefinitions = readPageDefinitions();
-    pages = pages.where(pageDefinitions.containsKey).toList();
-    controller = TabController(
-      length: pages.length,
-      vsync: this,
+    pages = resolvePages(
+      List<String>.from(appdata.settings["explore_pages"]),
+      pageDefinitions,
     );
+    controller = TabController(length: pages.length, vsync: this);
     appdata.settings.addListener(onSettingsChanged);
     // Sources initialize in the background after the initial page is mounted.
     // Their completion does not necessarily change the saved page settings.
@@ -142,27 +150,28 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   Widget buildFAB() => Material(
-        color: Colors.transparent,
-        child: FloatingActionButton(
-          key: const Key("FAB"),
-          onPressed: refresh,
-          child: const Icon(Icons.refresh),
-        ),
-      );
+    color: Colors.transparent,
+    child: FloatingActionButton(
+      key: const Key("FAB"),
+      onPressed: refresh,
+      child: const Icon(Icons.refresh),
+    ),
+  );
 
   Tab buildTab(String i) {
     var comicSource = pageDefinitions[i]?.$1;
+    final title = pageDefinitions[i]?.$2.title ?? i;
     return Tab(
-      text: comicSource != null ? i.ts(comicSource.key) : i,
+      text: comicSource != null ? title.ts(comicSource.key) : title,
       key: Key(i),
     );
   }
 
   Widget buildBody(String i) => Material(
-        // A source update can retain the title but replace its loaders. Give
-        // the replacement fresh state and a separate PageStorage namespace.
-        child: _SingleExplorePage(i, key: PageStorageKey(pageDefinitions[i])),
-      );
+    // A source update can retain the title but replace its loaders. Give
+    // the replacement fresh state and a separate PageStorage namespace.
+    child: _SingleExplorePage(i, key: PageStorageKey(pageDefinitions[i])),
+  );
 
   Widget buildEmpty() {
     var msg = "No Explore Pages".tl;
@@ -190,9 +199,7 @@ class _ExplorePageState extends State<ExplorePage>
     super.build(context);
     if (pages.isEmpty) {
       if (ComicSourceManager().isInitializing) {
-        return const Material(
-          child: DelayedProgressIndicator(),
-        );
+        return const Material(child: DelayedProgressIndicator());
       }
       if (ComicSourceManager().hasInitializationError) {
         return NetworkError(
@@ -262,7 +269,7 @@ class _ExplorePageState extends State<ExplorePage>
                     ),
                   ),
                 ),
-              )
+              ),
             ],
           ),
         ),
@@ -320,7 +327,7 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
 
   void onSettingsChanged() {
     var explorePages = appdata.settings["explore_pages"];
-    if (!explorePages.contains(widget.title)) {
+    if (!explorePageSettingEnabled(explorePages, widget.title)) {
       _wantKeepAlive = false;
       updateKeepAlive();
     }
@@ -330,9 +337,17 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
   void initState() {
     super.initState();
     bool found = false;
+    final separator = widget.title.indexOf('\u001f');
+    final sourceKey = separator < 0
+        ? null
+        : widget.title.substring(0, separator);
+    final pageTitle = separator < 0
+        ? widget.title
+        : widget.title.substring(separator + 1);
     for (var source in ComicSource.all()) {
+      if (sourceKey != null && source.key != sourceKey) continue;
       for (var d in source.explorePages) {
-        if (d.title == widget.title) {
+        if (d.title == pageTitle) {
           data = d;
           comicSourceKey = source.key;
           found = true;
@@ -389,9 +404,7 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
         },
       );
     } else {
-      return const Center(
-        child: Text("Empty Page"),
-      );
+      return const Center(child: Text("Empty Page"));
     }
   }
 
@@ -418,8 +431,13 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
 }
 
 class _MixedExplorePage extends StatefulWidget {
-  const _MixedExplorePage(this.data, this.sourceKey,
-      {super.key, this.controller, required this.refreshHandlerCallback});
+  const _MixedExplorePage(
+    this.data,
+    this.sourceKey, {
+    super.key,
+    this.controller,
+    required this.refreshHandlerCallback,
+  });
 
   final ExplorePageData data;
 
@@ -450,9 +468,7 @@ class _MixedExplorePageState
     for (var part in data) {
       if (part is ExplorePagePart) {
         if (cache.isNotEmpty) {
-          yield SliverGridComics(
-            comics: (cache),
-          );
+          yield SliverGridComics(comics: (cache));
           yield const SliverToBoxAdapter(child: Divider());
           cache.clear();
         }
@@ -463,9 +479,7 @@ class _MixedExplorePageState
       }
     }
     if (cache.isNotEmpty) {
-      yield SliverGridComics(
-        comics: (cache),
-      );
+      yield SliverGridComics(comics: (cache));
     }
   }
 
@@ -496,7 +510,9 @@ class _MixedExplorePageState
 }
 
 Iterable<Widget> _buildExplorePagePart(
-    ExplorePagePart part, String sourceKey) sync* {
+  ExplorePagePart part,
+  String sourceKey,
+) sync* {
   Widget buildTitle(ExplorePagePart part) {
     return SliverToBoxAdapter(
       child: SizedBox(
@@ -507,8 +523,10 @@ Iterable<Widget> _buildExplorePagePart(
             children: [
               Text(
                 part.title,
-                style:
-                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
               const Spacer(),
               if (part.viewMore != null)
@@ -518,7 +536,7 @@ Iterable<Widget> _buildExplorePagePart(
                     part.viewMore!.jump(context);
                   },
                   child: Text("View more".tl),
-                )
+                ),
             ],
           ),
         ),
@@ -569,10 +587,10 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
   int _loadGeneration = 0;
 
   Map<String, dynamic> get state => {
-        "loading": loading,
-        "message": message,
-        "parts": parts,
-      };
+    "loading": loading,
+    "message": message,
+    "parts": parts,
+  };
 
   void restoreState(dynamic state) {
     if (state == null) return;
@@ -634,9 +652,7 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
   @override
   Widget build(BuildContext context) {
     if (loading) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
+      return const Center(child: CircularProgressIndicator());
     } else if (message != null) {
       return NetworkError(
         message: message!,

@@ -12,6 +12,13 @@ import 'package:venera/utils/file_type.dart';
 import 'app_dio.dart';
 
 abstract class ImageDownloader {
+  static Map<String, dynamic> _copyHeaders(Object? headers) {
+    if (headers is Map) {
+      return Map<String, dynamic>.from(headers);
+    }
+    return <String, dynamic>{};
+  }
+
   static bool _isCacheableSourceKey(String? sourceKey) =>
       sourceKey == null || !isUnknownSourceKey(sourceKey);
 
@@ -58,8 +65,8 @@ abstract class ImageDownloader {
     }
 
     JSInvokable? onResponseCallback;
+    var configs = <String, dynamic>{};
     try {
-      var configs = <String, dynamic>{};
       if (sourceKey != null) {
         var comicSource = ComicSource.find(sourceKey);
         configs = comicSource?.getThumbnailLoadingConfig?.call(url) ?? {};
@@ -68,18 +75,34 @@ abstract class ImageDownloader {
       if (rawOnResponse is JSInvokable) {
         onResponseCallback = rawOnResponse;
       }
-      configs['headers'] ??= {};
+      configs['headers'] = _copyHeaders(configs['headers']);
       if (configs['headers']['user-agent'] == null &&
           configs['headers']['User-Agent'] == null) {
         configs['headers']['user-agent'] = webUA;
       }
 
-      if (((configs['url'] as String?) ?? url).startsWith('cover.') &&
-          sourceKey != null) {
+      final resolvedUrl = (configs['url'] as String?) ?? url;
+      if (resolvedUrl.startsWith('cover.') && sourceKey != null) {
+        if (cid == null || cid.isEmpty) {
+          throw Exception('Missing comic id for cover shortcut');
+        }
         var comicSource = ComicSource.find(sourceKey);
         if (comicSource != null) {
-          var comicInfo = await comicSource.loadComicInfo!(cid!);
-          yield* loadThumbnail(comicInfo.data.cover, sourceKey);
+          final loader = comicSource.loadComicInfo;
+          if (loader == null) {
+            throw Exception('Comic source cannot load comic info');
+          }
+          var comicInfo = await loader(cid);
+          if (comicInfo.error) {
+            throw Exception(
+              comicInfo.errorMessage ?? 'Failed to load comic info',
+            );
+          }
+          final cover = comicInfo.data.cover;
+          if (cover.startsWith('cover.')) {
+            throw Exception('Cover shortcut recursion');
+          }
+          yield* loadThumbnail(cover, sourceKey, cid);
           return;
         }
       }
@@ -134,7 +157,9 @@ abstract class ImageDownloader {
           if (result is! List<int>) {
             throw "Error: Invalid onResponse result.";
           }
-          imageBytes = result is Uint8List ? result : Uint8List.fromList(result);
+          imageBytes = result is Uint8List
+              ? result
+              : Uint8List.fromList(result);
         } finally {
           callback.free();
         }
@@ -155,6 +180,7 @@ abstract class ImageDownloader {
       );
     } finally {
       onResponseCallback?.free();
+      JSRef.freeRecursive(configs);
     }
   }
 
@@ -293,118 +319,127 @@ abstract class ImageDownloader {
           {};
     }
     var retryLimit = 5;
-    while (true) {
-      JSInvokable? onResponseCallback;
-      JSInvokable? onLoadFailedCallback;
-      try {
-        final rawOnResponse = configs.remove('onResponse');
-        if (rawOnResponse is JSInvokable) {
-          onResponseCallback = rawOnResponse;
-        }
-        final rawOnLoadFailed = configs.remove('onLoadFailed');
-        if (rawOnLoadFailed is JSInvokable) {
-          onLoadFailedCallback = rawOnLoadFailed;
-        }
+    try {
+      while (true) {
+        JSInvokable? onResponseCallback;
+        JSInvokable? onLoadFailedCallback;
+        try {
+          final rawOnResponse = configs.remove('onResponse');
+          if (rawOnResponse is JSInvokable) {
+            onResponseCallback = rawOnResponse;
+          }
+          final rawOnLoadFailed = configs.remove('onLoadFailed');
+          if (rawOnLoadFailed is JSInvokable) {
+            onLoadFailedCallback = rawOnLoadFailed;
+          }
 
-        configs['headers'] ??= {'user-agent': webUA};
+          configs['headers'] = _copyHeaders(configs['headers']);
+          configs['headers']['user-agent'] ??=
+              configs['headers']['User-Agent'] ?? webUA;
 
-        var dio = AppDio(
-          BaseOptions(
-            headers: configs['headers'],
-            method: configs['method'] ?? 'GET',
-            responseType: ResponseType.stream,
-          ),
-        );
-
-        var req = await dio.request<ResponseBody>(
-          configs['url'] ?? imageKey,
-          data: configs['data'],
-        );
-        if ((req.statusCode ?? 0) >= 400) {
-          throw Exception("Invalid Status Code: ${req.statusCode}");
-        }
-        var stream = req.data?.stream ?? (throw "Error: Empty response body.");
-        int? expectedBytes = req.data!.contentLength;
-        if (expectedBytes == -1) {
-          expectedBytes = null;
-        }
-        final buffer = BytesBuilder(copy: false);
-        var receivedBytes = 0;
-        await for (var data in stream) {
-          buffer.add(data);
-          receivedBytes += data.length;
-          yield ImageDownloadProgress(
-            currentBytes: receivedBytes,
-            totalBytes: expectedBytes,
+          var dio = AppDio(
+            BaseOptions(
+              headers: Map<String, dynamic>.from(configs['headers'] as Map),
+              method: configs['method'] ?? 'GET',
+              responseType: ResponseType.stream,
+            ),
           );
-        }
 
-        var imageData = buffer.takeBytes();
+          var req = await dio.request<ResponseBody>(
+            configs['url'] ?? imageKey,
+            data: configs['data'],
+          );
+          if ((req.statusCode ?? 0) >= 400) {
+            throw Exception("Invalid Status Code: ${req.statusCode}");
+          }
+          var stream =
+              req.data?.stream ?? (throw "Error: Empty response body.");
+          int? expectedBytes = req.data!.contentLength;
+          if (expectedBytes == -1) {
+            expectedBytes = null;
+          }
+          final buffer = BytesBuilder(copy: false);
+          var receivedBytes = 0;
+          await for (var data in stream) {
+            buffer.add(data);
+            receivedBytes += data.length;
+            yield ImageDownloadProgress(
+              currentBytes: receivedBytes,
+              totalBytes: expectedBytes,
+            );
+          }
 
-        if (onResponseCallback != null) {
-          final callback = onResponseCallback;
-          onResponseCallback = null;
+          var imageData = buffer.takeBytes();
+
+          if (onResponseCallback != null) {
+            final callback = onResponseCallback;
+            onResponseCallback = null;
+            try {
+              dynamic result = callback([imageData]);
+              if (result is Future) result = await result;
+              if (result is! List<int>)
+                throw "Error: Invalid onResponse result.";
+              imageData = result is Uint8List
+                  ? result
+                  : Uint8List.fromList(result);
+            } finally {
+              callback.free();
+            }
+          }
+
+          if (configs['modifyImage'] != null) {
+            var newData = await modifyImageWithScript(
+              imageData,
+              configs['modifyImage'],
+            );
+            imageData = newData;
+          }
+
+          if (!detectFileType(imageData).mime.startsWith('image/')) {
+            throw const FormatException(
+              'Image response or processing result is not an image',
+            );
+          }
+          if (cacheResult && canCache && (isCurrent?.call() ?? true)) {
+            await CacheManager().writeCache(cacheKey, imageData);
+          }
+          yield ImageDownloadProgress(
+            currentBytes: imageData.length,
+            totalBytes: imageData.length,
+            imageBytes: imageData,
+          );
+          return;
+        } catch (e) {
+          if (retryLimit < 0 || onLoadFailedCallback == null) {
+            rethrow;
+          }
+          final callback = onLoadFailedCallback;
+          onLoadFailedCallback = null;
+          Map<String, dynamic>? newConfig;
           try {
-            dynamic result = callback([imageData]);
-            if (result is Future) result = await result;
-            if (result is! List<int>) throw "Error: Invalid onResponse result.";
-            imageData = result is Uint8List
-                ? result
-                : Uint8List.fromList(result);
+            dynamic result = callback([]);
+            if (result is Future) {
+              result = await result;
+            }
+            if (result is Map<String, dynamic>) {
+              newConfig = result;
+            }
           } finally {
             callback.free();
           }
-        }
-
-        if (configs['modifyImage'] != null) {
-          var newData = await modifyImageWithScript(
-            imageData,
-            configs['modifyImage'],
-          );
-          imageData = newData;
-        }
-
-        if (!detectFileType(imageData).mime.startsWith('image/')) {
-          throw const FormatException(
-            'Image response or processing result is not an image',
-          );
-        }
-        if (cacheResult && canCache && (isCurrent?.call() ?? true)) {
-          await CacheManager().writeCache(cacheKey, imageData);
-        }
-        yield ImageDownloadProgress(
-          currentBytes: imageData.length,
-          totalBytes: imageData.length,
-          imageBytes: imageData,
-        );
-        return;
-      } catch (e) {
-        if (retryLimit < 0 || onLoadFailedCallback == null) {
-          rethrow;
-        }
-        final callback = onLoadFailedCallback;
-        onLoadFailedCallback = null;
-        Map<String, dynamic>? newConfig;
-        try {
-          dynamic result = callback([]);
-          if (result is Future) {
-            result = await result;
+          if (newConfig == null) {
+            rethrow;
           }
-          if (result is Map<String, dynamic>) {
-            newConfig = result;
-          }
+          JSRef.freeRecursive(configs);
+          configs = newConfig;
+          retryLimit--;
         } finally {
-          callback.free();
+          onResponseCallback?.free();
+          onLoadFailedCallback?.free();
         }
-        if (newConfig == null) {
-          rethrow;
-        }
-        configs = newConfig;
-        retryLimit--;
-      } finally {
-        onResponseCallback?.free();
-        onLoadFailedCallback?.free();
       }
+    } finally {
+      JSRef.freeRecursive(configs);
     }
   }
 }
@@ -452,10 +487,10 @@ class _StreamWrapper<T> {
   void _finish() {
     if (isClosed) return;
     isClosed = true;
-    final sub = _subscription;
+    final cancel = _subscription?.cancel();
     _subscription = null;
-    if (sub != null) {
-      unawaited(sub.cancel().catchError((Object _) {}));
+    if (cancel != null) {
+      unawaited(cancel.catchError((Object _) {}));
     }
     for (var controller in List<StreamController<T>>.from(controllers)) {
       if (!controller.isClosed) {

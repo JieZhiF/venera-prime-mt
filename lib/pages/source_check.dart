@@ -125,20 +125,23 @@ class _SourceCheckDialogState extends State<_SourceCheckDialog> {
                     if (result.comic != null) Text(result.comic!.title),
                     if (result.error != null) SelectableText(result.error!),
                     if (result.readable)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Image(
-                          height: 200,
-                          image: ReaderImageProvider(
-                            result.imageKey!,
-                            source.key,
-                            result.comic!.id,
-                            result.episode ?? '0',
-                            1,
+                      if (result.imageKey case final imageKey?)
+                        if (result.comic case final comic?)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Image(
+                              height: 200,
+                              image: ReaderImageProvider(
+                                imageKey,
+                                source.key,
+                                comic.id,
+                                result.episode ?? '0',
+                                1,
+                              ),
+                              errorBuilder: (_, error, _) =>
+                                  Text(error.toString()),
+                            ),
                           ),
-                          errorBuilder: (_, error, _) => Text(error.toString()),
-                        ),
-                      ),
                   ],
                 ],
               ),
@@ -198,6 +201,12 @@ class _BatchCheckDialogState extends State<_BatchCheckDialog> {
   }
 
   @override
+  void dispose() {
+    stop = true;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text('${'Check all sources'.tl} ($completed/${selected.length})'),
     content: SizedBox(
@@ -251,8 +260,11 @@ class _BatchCheckDialogState extends State<_BatchCheckDialog> {
     ),
     actions: [
       TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: Text('Close'.tl),
+        onPressed: () {
+          stop = true;
+          Navigator.pop(context);
+        },
+        child: Text(running ? 'Stop after current source'.tl : 'Close'.tl),
       ),
       if (running)
         TextButton(

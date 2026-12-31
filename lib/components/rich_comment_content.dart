@@ -3,8 +3,9 @@ import 'dart:collection';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
-import 'package:venera/foundation/app.dart';
+import 'package:venera/foundation/context.dart';
 import 'package:venera/foundation/image_provider/cached_image.dart';
+import 'package:venera/foundation/widget_utils.dart';
 import 'package:venera/utils/app_links.dart';
 import 'package:venera/utils/ext.dart';
 
@@ -110,10 +111,9 @@ class _Tag {
   static void handleLink(String link) async {
     if (link.isURL) {
       if (await handleAppLink(Uri.parse(link))) {
-        Navigator.of(App.rootContext).maybePop();
-      } else {
-        launchUrlString(link);
+        return;
       }
+      launchUrlString(link);
     }
   }
 }
@@ -181,6 +181,68 @@ class _RichCommentContentState extends State<RichCommentContent> {
     return RegExp(r'[a-zA-Z0-9%:/.@\-_?&=#*!+;]').hasMatch(char);
   }
 
+  /// Parses a start tag, keeping quoted attribute values that contain spaces.
+  static ({String name, Map<String, String> attributes})? _parseTag(
+    String tagContent,
+  ) {
+    final trimmed = tagContent.trim();
+    if (trimmed.isEmpty) return null;
+    var i = 0;
+    while (i < trimmed.length && trimmed[i] != ' ' && trimmed[i] != '/') {
+      i++;
+    }
+    final name = trimmed.substring(0, i);
+    if (name.isEmpty) return null;
+    final attributes = <String, String>{};
+    while (i < trimmed.length) {
+      while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '/')) {
+        i++;
+      }
+      if (i >= trimmed.length) break;
+      final keyStart = i;
+      while (i < trimmed.length &&
+          trimmed[i] != '=' &&
+          trimmed[i] != ' ' &&
+          trimmed[i] != '/') {
+        i++;
+      }
+      final key = trimmed.substring(keyStart, i);
+      if (key.isEmpty) break;
+      while (i < trimmed.length && trimmed[i] == ' ') {
+        i++;
+      }
+      if (i >= trimmed.length || trimmed[i] != '=') {
+        attributes[key] = '';
+        continue;
+      }
+      i++; // skip '='
+      while (i < trimmed.length && trimmed[i] == ' ') {
+        i++;
+      }
+      if (i >= trimmed.length) {
+        attributes[key] = '';
+        break;
+      }
+      final quote = trimmed[i];
+      if (quote == '"' || quote == "'") {
+        i++;
+        final valueStart = i;
+        while (i < trimmed.length && trimmed[i] != quote) {
+          i++;
+        }
+        attributes[key] = trimmed.substring(valueStart, i);
+        if (i < trimmed.length) i++;
+      } else {
+        final valueStart = i;
+        while (i < trimmed.length && trimmed[i] != ' ') {
+          i++;
+        }
+        attributes[key] = trimmed.substring(valueStart, i);
+      }
+    }
+    return (name: name, attributes: attributes);
+  }
+
   void render() {
     _disposeRecognizers();
     textSpan.clear();
@@ -210,22 +272,14 @@ class _RichCommentContentState extends State<RichCommentContent> {
           var j = text.indexOf('>', i);
           if (j != -1) {
             var tagContent = text.substring(i + 1, j);
-            var splits = tagContent.split(' ');
-            splits.removeWhere((element) => element.isEmpty);
-            if (splits.isEmpty) {
+            var parsed = _parseTag(tagContent);
+            if (parsed == null) {
               buffer.write(text[i]);
               i++;
               continue;
             }
-            var tagName = splits[0];
-            var attributes = <String, String>{};
-            for (var k = 1; k < splits.length; k++) {
-              var attr = splits[k];
-              var attrSplits = attr.split('=');
-              if (attrSplits.length == 2) {
-                attributes[attrSplits[0]] = attrSplits[1].replaceAll('"', '');
-              }
-            }
+            var tagName = parsed.name;
+            var attributes = parsed.attributes;
             const acceptedTags = [
               'img',
               'a',

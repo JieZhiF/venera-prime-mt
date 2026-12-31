@@ -1,6 +1,9 @@
 import 'dart:async';
+
 import 'package:venera/utils/search_options.dart';
+
 import 'dart:convert';
+
 import 'package:venera/foundation/search_history.dart';
 
 import 'package:flutter/material.dart';
@@ -185,9 +188,10 @@ class _SearchPageState extends State<SearchPage> {
 
   bool canHandleUrl(String text) {
     if (!text.isURL) return false;
+    final uri = Uri.tryParse(text);
+    if (uri == null || uri.host.isEmpty) return false;
     for (var source in ComicSource.all()) {
       if (source.linkHandler != null) {
-        var uri = Uri.parse(text);
         if (source.linkHandler!.domains.contains(uri.host)) {
           return true;
         }
@@ -351,10 +355,7 @@ class _SearchPageState extends State<SearchPage> {
         body: CustomScrollView(
           slivers: [
             SliverToBoxAdapter(
-              child: SizedBox(
-                height: _kEmptyTargetHeight,
-                child: buildEmpty(),
-              ),
+              child: SizedBox(height: _kEmptyTargetHeight, child: buildEmpty()),
             ),
             _SearchHistory(openHistory, key: const ValueKey('search-history')),
           ],
@@ -563,6 +564,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget buildSuggestions(BuildContext context) {
+    final searchSnapshot = controller.text;
     bool check(String text, String key, String value) {
       if (text.removeAllBlank == "") {
         return false;
@@ -619,16 +621,20 @@ class _SearchPageState extends State<SearchPage> {
           leading: const Icon(Icons.link),
           title: Text("Open link".tl),
           subtitle: Text(
-            controller.text,
+            searchSnapshot,
             maxLines: 1,
             overflow: TextOverflow.fade,
           ),
           trailing: const Icon(Icons.arrow_right),
           onTap: () {
+            final text = searchSnapshot;
             setState(() {
               suggestions.clear();
             });
-            handleAppLink(Uri.parse(controller.text));
+            final uri = Uri.tryParse(text);
+            if (uri != null) {
+              handleAppLink(uri);
+            }
           },
         );
       }
@@ -643,13 +649,14 @@ class _SearchPageState extends State<SearchPage> {
           leading: const Icon(Icons.link),
           title: Text("${"Open comic".tl}: ${comicSource.name}"),
           subtitle: Text(
-            controller.text,
+            searchSnapshot,
             maxLines: 1,
             overflow: TextOverflow.fade,
           ),
           trailing: const Icon(Icons.arrow_right),
           onTap: () {
-            context.to(() => ComicPage(sourceKey: key, id: controller.text));
+            final id = searchSnapshot;
+            context.to(() => ComicPage(sourceKey: key, id: id));
           },
         );
       }
@@ -960,9 +967,9 @@ class _SearchHistoryState extends State<_SearchHistory> {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.secondaryContainer,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .secondaryContainer,
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Text(

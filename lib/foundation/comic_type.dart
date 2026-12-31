@@ -29,6 +29,9 @@ class ComicType {
 
   static const local = ComicType(0);
 
+  /// Existing libraries persist [String.hashCode] as `comic_type`.
+  /// Keep this mapping unchanged unless a dual-read migration rewrites every
+  /// stored ID, download folder name, and cover-cache path.
   factory ComicType.fromKey(String key) {
     if (key == "local") {
       return local;

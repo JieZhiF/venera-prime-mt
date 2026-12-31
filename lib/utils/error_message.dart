@@ -15,6 +15,23 @@ const String _connectFailedMessage =
 
 final _stackFrameLine = RegExp(r'^#\d+\s');
 final _urlCredentials = RegExp(r'://[^/@\s]+@');
+final _authorizationHeader = RegExp(
+  r'(authorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?[^\s,;]+',
+  caseSensitive: false,
+);
+final _setCookieHeader = RegExp(
+  r'(set-cookie\s*[:=]\s*)[^\n]+',
+  caseSensitive: false,
+);
+final _cookieHeader = RegExp(
+  r'((?<!set-)cookie\s*[:=]\s*)(?:(?!\s+set-cookie\s*[:=])[^\n])*',
+  caseSensitive: false,
+);
+final _sensitiveQuery = RegExp(
+  r'([?&](?:access_token|refresh_token|id_token|token|password|passwd|secret|api[_-]?key|auth|session|sid|cookie|authorization)=)([^&\s#]+)',
+  caseSensitive: false,
+);
+final _bearerToken = RegExp(r'\bbearer\s+[A-Za-z0-9._\-+/=]+', caseSensitive: false);
 final _statusCodePattern = RegExp(r'Invalid Status Code:?\s*(\d+)');
 final _networkContextPattern = RegExp(
   r'dioexception|rhttp|socketexception|httpexception|invalid status code|connection |failed host lookup|failed to lookup|dns error|xmlparserexception|xmlexception|handshakeexception|tlsexception',
@@ -80,7 +97,13 @@ String _compactRawDetail(Object? detail) {
       .toList();
   final joined = lines.join('\n');
   if (joined.isEmpty) return '';
-  final sanitized = joined.replaceAll(_urlCredentials, '://***@');
+  final sanitized = joined
+      .replaceAll(_urlCredentials, '://***@')
+      .replaceAllMapped(_authorizationHeader, (match) => '${match[1]}***')
+      .replaceAllMapped(_setCookieHeader, (match) => '${match[1]}***')
+      .replaceAllMapped(_cookieHeader, (match) => '${match[1]}***')
+      .replaceAllMapped(_sensitiveQuery, (match) => '${match[1]}***')
+      .replaceAll(_bearerToken, 'Bearer ***');
   if (sanitized.length <= 2000) return sanitized;
   return '${sanitized.substring(0, 1997)}...';
 }

@@ -215,10 +215,7 @@ class DebugPageState extends State<DebugPage> {
       ..sort((a, b) => b.value.$2.compareTo(a.value.$2));
   }
 
-  String _formatDiskStatsValue(
-    (int, int)? stats, {
-    String? templateKey,
-  }) {
+  String _formatDiskStatsValue((int, int)? stats, {String? templateKey}) {
     if (stats == null) {
       return "Tap Measure disk below".tl;
     }
@@ -334,7 +331,9 @@ class DebugPageState extends State<DebugPage> {
       ..writeln("# Venera Prime Debug Snapshot")
       ..writeln("- Time: ${DateTime.now().toIso8601String()}")
       ..writeln("- Version: ${App.version}")
-      ..writeln("- CPU Cores: ${Platform.numberOfProcessors} (default half: ${Settings.defaultHalfCpuThreads})")
+      ..writeln(
+        "- CPU Cores: ${Platform.numberOfProcessors} (default half: ${Settings.defaultHalfCpuThreads})",
+      )
       ..writeln("- Storage Mode: ${isSaf ? 'SAF ($safMode)' : 'NATIVE'}")
       ..writeln("- Local Path: ${lm.path}")
       ..writeln("- Default Path: $_defaultPath")
@@ -467,9 +466,8 @@ class DebugPageState extends State<DebugPage> {
         SliverAppbar(title: Text("Debug".tl)),
         _SwitchSetting(
           title: "Record Network success logs".tl,
-          subtitle:
-              "Log HTTP requests and <400 responses (1 MB cap). Errors are always logged to errors.txt (4 MB cap)."
-                  .tl,
+          subtitle: "Log HTTP requests and <400 responses (1 MB cap). Errors are always logged to errors.txt (4 MB cap)."
+              .tl,
           settingKey: "logNetworkInfo",
         ).toSliver(),
         _CallbackSetting(
@@ -488,6 +486,8 @@ class DebugPageState extends State<DebugPage> {
         ).toSliver(),
         _SwitchSetting(
           title: "Ignore Certificate Errors".tl,
+          subtitle: "Skips TLS checks for app HTTPS traffic, including comic sources, images, updates, and WebDAV. Use only for debugging."
+              .tl,
           settingKey: "ignoreBadCertificate",
         ).toSliver(),
         SliverToBoxAdapter(
@@ -541,9 +541,7 @@ class DebugPageState extends State<DebugPage> {
                   border: Border.all(color: context.colorScheme.outline),
                   borderRadius: BorderRadius.circular(4),
                 ),
-                child: SingleChildScrollView(
-                  child: Text(result).paddingAll(4),
-                ),
+                child: SingleChildScrollView(child: Text(result).paddingAll(4)),
               ),
               const SizedBox(height: 8),
               _sectionCard("Runtime & Storage Status".tl, [
@@ -688,16 +686,14 @@ class DebugPageState extends State<DebugPage> {
                   "Browsing disk cache".tl,
                   _formatDiskStatsValue(
                     _diskBreakdown?.imageDiskCache,
-                    templateKey:
-                        "@files files / @size (clear in Settings -> App -> Clear Cache)",
+                    templateKey: "@files files / @size (clear in Settings -> App -> Clear Cache)",
                   ),
                 ),
                 _kvRow(
                   "Download staging".tl,
                   _formatDiskStatsValue(
                     _diskBreakdown?.staging,
-                    templateKey:
-                        "@files files / @size (clear with Clean staging cache below)",
+                    templateKey: "@files files / @size (clear with Clean staging cache below)",
                   ),
                 ),
                 _kvRow(

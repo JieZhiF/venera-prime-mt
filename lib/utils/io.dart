@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
@@ -23,6 +24,30 @@ class IO {
   static bool get isSelectingFiles => _isSelectingFiles;
 
   static bool _isSelectingFiles = false;
+
+  static final Set<String> _activeDirectAccessPaths = <String>{};
+
+  static bool get hasActiveDirectAccess => _activeDirectAccessPaths.isNotEmpty;
+
+  static bool isActiveDirectAccessPath(String path) {
+    try {
+      return _activeDirectAccessPaths.contains(p.canonicalize(path));
+    } catch (_) {
+      return _activeDirectAccessPaths.contains(path);
+    }
+  }
+
+  static void retainDirectAccessPath(String path) {
+    _activeDirectAccessPaths.add(p.canonicalize(path));
+  }
+
+  static void releaseDirectAccessPath(String path) {
+    try {
+      _activeDirectAccessPaths.remove(p.canonicalize(path));
+    } catch (_) {
+      _activeDirectAccessPaths.remove(path);
+    }
+  }
 }
 
 class FilePath {
@@ -81,7 +106,12 @@ extension FileSystemEntityExt on FileSystemEntity {
 
 extension FileExtension on File {
   /// Get the file extension, not including the dot.
-  String get extension => path.split('.').last;
+  String get extension {
+    final base = p.basename(path);
+    final index = base.lastIndexOf('.');
+    if (index < 0) return '';
+    return base.substring(index + 1);
+  }
 
   /// Copy the file to the specified path using memory.
   ///
@@ -158,7 +188,7 @@ String sanitizeFileName(String fileName, {String? dir, int? maxLength}) {
     }
     length -= dir.length;
   }
-  final invalidChars = RegExp(r'[<>:"/\\|?*]');
+  final invalidChars = RegExp(r'[<>:"/\\|?*\x00-\x1F\x7F]');
   final sanitizedFileName = fileName.replaceAll(invalidChars, ' ');
   var trimmedFileName = sanitizedFileName.trim();
   if (trimmedFileName.isEmpty) {
@@ -184,7 +214,10 @@ String sanitizeFileName(String fileName, {String? dir, int? maxLength}) {
     }
     trimmedFileName = buffer.toString().trim();
     while (trimmedFileName.endsWith('.')) {
-      trimmedFileName = trimmedFileName.substring(0, trimmedFileName.length - 1);
+      trimmedFileName = trimmedFileName.substring(
+        0,
+        trimmedFileName.length - 1,
+      );
     }
   }
   if (trimmedFileName.isEmpty) {
@@ -197,7 +230,8 @@ String sanitizeFileName(String fileName, {String? dir, int? maxLength}) {
     if (utf8.encode(prefixed).length <= maxBytes) {
       trimmedFileName = prefixed;
     } else {
-      trimmedFileName = '_${trimmedFileName.substring(0, trimmedFileName.length - 1)}';
+      trimmedFileName =
+          '_${trimmedFileName.substring(0, trimmedFileName.length - 1)}';
     }
   }
   return trimmedFileName;
@@ -280,7 +314,8 @@ class SafComicScanResult {
         invalidChapter: map['invalidChapter'] as String?,
       );
     }
-    final rootImages = (map['rootImages'] as List?)?.whereType<String>().toList() ?? const [];
+    final rootImages =
+        (map['rootImages'] as List?)?.whereType<String>().toList() ?? const [];
     final chapterFirstImages = <String, String>{};
     final rawChapters = map['chapterFirstImages'] as Map?;
     if (rawChapters != null) {
@@ -308,10 +343,7 @@ Future<SafComicScanResult?> scanSafComicDirectory(
 ) async {
   final map = await _safMetadataChannel.invokeMapMethod<String, dynamic>(
     'scanComicDirectory',
-    {
-      'path': path,
-      'imageExtensions': imageExtensions.toList(growable: false),
-    },
+    {'path': path, 'imageExtensions': imageExtensions.toList(growable: false)},
   );
   if (map == null) return null;
   return SafComicScanResult.fromMap(map);
@@ -354,11 +386,10 @@ Future<void> copyDirectoryToSafNative(
   bool Function()? isCancelled,
   int concurrency = 6,
 }) async {
-  final opId = await _safMetadataChannel.invokeMethod<String>('startCopyToSaf', {
-    'src': srcPath,
-    'dst': dstPath,
-    'concurrency': concurrency.clamp(1, 8),
-  });
+  final opId = await _safMetadataChannel.invokeMethod<String>(
+    'startCopyToSaf',
+    {'src': srcPath, 'dst': dstPath, 'concurrency': concurrency.clamp(1, 8)},
+  );
   if (opId == null) {
     throw StateError('Failed to start SAF directory copy');
   }
@@ -453,8 +484,9 @@ class DirectoryPicker {
   DirectoryPicker();
 
   static final _finalizer = Finalizer<String>((path) {
+    IO.releaseDirectAccessPath(path);
     if (_isCacheChild(path)) {
-      Directory(path).deleteIgnoreError();
+      Directory(path).deleteIgnoreError(recursive: true);
     }
     if (App.isIOS || App.isMacOS) {
       _methodChannel.invokeMethod("stopAccessingSecurityScopedResource");
@@ -473,12 +505,19 @@ class DirectoryPicker {
         directory = (await AndroidDirectory.pickDirectory())?.path;
         if (directory != null && directAccess) {
           // Native library does not have access to the directory. Copy it to cache.
-          var cache = FilePath.join(App.cachePath, "selected_directory");
-          if (Directory(cache).existsSync()) {
-            Directory(cache).deleteSync(recursive: true);
+          var cache = FilePath.join(
+            App.cachePath,
+            'selected_directory_${DateTime.now().microsecondsSinceEpoch}',
+          );
+          Directory(cache).createSync(recursive: true);
+          IO.retainDirectAccessPath(cache);
+          try {
+            await copyDirectoryIsolate(Directory(directory), Directory(cache));
+          } catch (_) {
+            IO.releaseDirectAccessPath(cache);
+            Directory(cache).deleteIgnoreError(recursive: true);
+            rethrow;
           }
-          Directory(cache).createSync();
-          await copyDirectoryIsolate(Directory(directory), Directory(cache));
           directory = cache;
         }
       } else {
@@ -551,9 +590,7 @@ Future<FileSelectResult?> selectFile({required List<String> ext}) async {
     }
     final selectedExt = file.path.split('.').last.toLowerCase();
     if (!ext.any((e) => e.toLowerCase() == selectedExt)) {
-      App.rootContext.showMessage(
-        message: "Invalid file type: $selectedExt",
-      );
+      App.rootContext.showMessage(message: "Invalid file type: $selectedExt");
       return null;
     }
     return file;
@@ -646,9 +683,10 @@ Future<void> saveFile({
   }
   final safeFilename = sanitizeSaveFileName(filename);
   IO._isSelectingFiles = true;
+  File? cacheFile;
   try {
     if (data != null) {
-      final cacheFile = File(FilePath.join(App.cachePath, safeFilename));
+      cacheFile = File(FilePath.join(App.cachePath, safeFilename));
       await cacheFile.parent.create(recursive: true);
       await cacheFile.writeAsBytes(data, flush: true);
       file = cacheFile;
@@ -666,6 +704,9 @@ Future<void> saveFile({
       }
     }
   } finally {
+    if (cacheFile != null) {
+      await cacheFile.deleteIgnoreError();
+    }
     Future.delayed(const Duration(milliseconds: 100), () {
       IO._isSelectingFiles = false;
     });
@@ -800,10 +841,22 @@ class Share {
       );
     } else {
       // write to cache
-      var file = File(FilePath.join(App.cachePath, safeFilename));
+      var file = File(
+        FilePath.join(
+          App.cachePath,
+          'share_${DateTime.now().microsecondsSinceEpoch}_$safeFilename',
+        ),
+      );
       file.parent.createSync(recursive: true);
       file.writeAsBytesSync(data);
+      // Windows share_plus completes when the share UI is shown, before the
+      // target app reads the path. Keep the file until a later cache cleanup.
       s.SharePlus.instance.share(s.ShareParams(files: [s.XFile(file.path)]));
+      unawaited(
+        Future<void>.delayed(const Duration(minutes: 10), () {
+          file.deleteIgnoreError();
+        }),
+      );
     }
   }
 
