@@ -317,7 +317,9 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
 
   late ComicChapters chapters;
 
-  late TabController tabController;
+  TabController? _tabController;
+
+  TabController get tabController => _tabController!;
 
   late int index;
 
@@ -332,20 +334,44 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
     }
   }
 
+  void _syncTabController() {
+    final groupCount = chapters.groupCount;
+    final clampedIndex = groupCount > 0 ? index.clamp(0, groupCount - 1) : 0;
+    index = clampedIndex;
+    if (_tabController == null || _tabController!.length != groupCount) {
+      final oldController = _tabController;
+      oldController?.removeListener(onTabChange);
+      final nextController = TabController(
+        initialIndex: clampedIndex,
+        length: groupCount,
+        vsync: this,
+      );
+      nextController.addListener(onTabChange);
+      _tabController = nextController;
+      oldController?.dispose();
+    } else if (_tabController!.index != clampedIndex) {
+      _tabController!.index = clampedIndex;
+    }
+  }
+
   @override
   void didChangeDependencies() {
     state = context.findAncestorStateOfType<_ComicPageState>()!;
     chapters = state.comic.chapters!;
-    tabController = TabController(
-      initialIndex: index,
-      length: chapters.groupCount,
-      vsync: this,
-    );
-    tabController.addListener(onTabChange);
+    _syncTabController();
     super.didChangeDependencies();
   }
 
+  @override
+  void dispose() {
+    _tabController?.removeListener(onTabChange);
+    _tabController?.dispose();
+    _tabController = null;
+    super.dispose();
+  }
+
   void onTabChange() {
+    if (!mounted) return;
     if (index != tabController.index) {
       setState(() {
         index = tabController.index;
@@ -363,6 +389,9 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
 
   @override
   Widget build(BuildContext context) {
+    if (chapters.groupCount == 0) {
+      return const SliverPadding(padding: EdgeInsets.zero);
+    }
     return SliverLayoutBuilder(
       builder: (context, constrains) {
         var group = chapters.getGroupByIndex(index);

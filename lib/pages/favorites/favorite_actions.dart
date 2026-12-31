@@ -104,6 +104,10 @@ String? validateFolderName(String newFolderName) {
     return "Folder name cannot be empty".tl;
   } else if (newFolderName.length > 50) {
     return "Folder name is too long".tl;
+  } else if (newFolderName == 'folder_order' ||
+      newFolderName == 'folder_sync' ||
+      newFolderName == _localAllFolderLabel) {
+    return "Reserved folder name".tl;
   } else if (folders.contains(newFolderName)) {
     return "Folder already exists".tl;
   }
@@ -175,10 +179,10 @@ void addFavorite(List<Comic> comics) {
 String favoriteInfoTaskKey(String? folder) =>
     'favorite-info:${folder == null ? 'all' : jsonEncode(folder)}';
 
-Future<List<FavoriteItem>> updateComicsInfo(String? folder) {
+Future<List<FavoriteItem>?> updateComicsInfo(String? folder) {
   final tasks = BackgroundTasks.instance;
   final key = favoriteInfoTaskKey(folder);
-  final result = tasks.run<List<FavoriteItem>>(
+  final result = tasks.run<List<FavoriteItem>?>(
     key,
     "Update Comics Info".tl,
     (task) => DataSync.runBatched(() async {
@@ -268,11 +272,12 @@ Future<List<FavoriteItem>> updateComicsInfo(String? folder) {
       }
       await Future.wait(futures);
     }
+    if (task.cancelRequested) return null;
     // A folder view may have changed while the task was minimized.
     if (folder != null) {
       return manager.existsFolder(folder)
           ? manager.getFolderComics(folder)
-          : <FavoriteItem>[];
+          : null;
     }
     return comics;
     }),
@@ -282,7 +287,7 @@ Future<List<FavoriteItem>> updateComicsInfo(String? folder) {
   return result.catchError((Object error, StackTrace stack) {
     // The registry has retained the failure; no detached route owns this job.
     Log.error('Update Comics Info', error, stack);
-    return <FavoriteItem>[];
+    return null;
   });
 }
 

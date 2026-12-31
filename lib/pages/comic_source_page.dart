@@ -665,7 +665,19 @@ class _BodyState extends State<_Body> {
       btnColor: context.colorScheme.error,
       onConfirm: () {
         var file = File(source.filePath);
-        file.delete();
+        unawaited(() async {
+          try {
+            if (await file.exists()) {
+              await file.delete();
+            }
+          } catch (e, s) {
+            Log.error(
+              "ComicSourcePage",
+              "Failed to delete source file: $e",
+              s,
+            );
+          }
+        }());
         ComicSourceManager().remove(source.key);
         SourceCheckManager.instance.clear(source.key);
         final selected = appdata.settings['aggregateSources'];
@@ -841,12 +853,19 @@ class _BodyState extends State<_Body> {
   }
 
   Future<void> handleAddSource(String url, {String? originLibraryId}) async {
-    if (url.isEmpty) {
+    final trimmedUrl = url.trim();
+    if (trimmedUrl.isEmpty) {
       return;
     }
-    var splits = url.split("/");
-    splits.removeWhere((element) => element == "");
-    var fileName = splits.last;
+    if (!isHttpSourceUrl(trimmedUrl)) {
+      App.rootContext.showMessage(message: "Invalid url config".tl);
+      return;
+    }
+    final fileName = extractSourceFileNameFromUrl(trimmedUrl);
+    if (fileName == null) {
+      App.rootContext.showMessage(message: "Invalid url config".tl);
+      return;
+    }
     bool cancel = false;
     var controller = showLoadingDialog(
       App.rootContext,
@@ -857,13 +876,21 @@ class _BodyState extends State<_Body> {
     );
     try {
       var res = await AppDio().get<String>(
-        url,
+        trimmedUrl,
         options: Options(
           responseType: ResponseType.plain,
           headers: {"cache-time": "no"},
         ),
       );
       if (cancel) return;
+      if (res.statusCode == null ||
+          res.statusCode! < 200 ||
+          res.statusCode! >= 300 ||
+          res.data == null) {
+        throw Exception(
+          'Source download failed with status ${res.statusCode}',
+        );
+      }
       await addSource(res.data!, fileName, originLibraryId: originLibraryId);
     } catch (e, s) {
       if (cancel) return;
@@ -1261,12 +1288,14 @@ class _LibraryCatalogPageState extends State<_LibraryCatalogPage> {
           child: TextButton.icon(
             icon: const CircularProgressIndicator(),
             label: Text("View task".tl),
-            onPressed: () => showBackgroundTask(
-              context,
-              BackgroundTasks.instance.latest(
+            onPressed: () {
+              final task = BackgroundTasks.instance.latest(
                 'source-catalog:${widget.library.id}',
-              )!,
-            ),
+              );
+              if (task != null) {
+                showBackgroundTask(context, task);
+              }
+            },
           ),
         ),
       );
@@ -1549,12 +1578,10 @@ class _CheckUpdatesButton extends StatelessWidget {
                 return -1;
               }),
             );
-            unawaited(
-              showBackgroundTask(
-                context,
-                BackgroundTasks.instance.latest('source-check')!,
-              ),
-            );
+            final task = BackgroundTasks.instance.latest('source-check');
+            if (task != null) {
+              unawaited(showBackgroundTask(context, task));
+            }
           },
         );
       },
@@ -1586,15 +1613,18 @@ class _CallbackSettingState extends State<_CallbackSetting> {
     var func = widget.setting.value['callback'];
     var result = func([]);
     if (result is Future) {
+      if (!mounted) return;
       setState(() {
         isLoading = true;
       });
       try {
         await result;
       } finally {
-        setState(() {
-          isLoading = false;
-        });
+        if (mounted) {
+          setState(() {
+            isLoading = false;
+          });
+        }
       }
     }
   }
@@ -1918,6 +1948,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
             () => _LoginPage(config: source.account!, source: source),
           );
           source.saveData();
+          if (!mounted) return;
           setState(() {});
         },
       );
@@ -1934,29 +1965,39 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
           );
         }
       }
-      if (source.data["account"] is List) {
+      if (source.hasSecureCredentials || source.data["account"] is List) {
         bool loading = _reLogin[source.key] == true;
         yield ListTile(
           title: Text("Re-login".tl),
           subtitle: Text("Click if login expired".tl),
           onTap: () async {
-            if (source.data["account"] == null) {
+            if (_reLogin[source.key] == true) return;
+            if ((!source.hasSecureCredentials &&
+                    source.data["account"] is! List) ||
+                source.account?.login == null) {
               context.showMessage(message: "No data".tl);
               return;
             }
             setState(() {
               _reLogin[source.key] = true;
             });
-            final List account = source.data["account"];
-            var res = await source.account!.login!(account[0], account[1]);
-            if (res.error) {
-              context.showMessage(message: res.errorMessage!);
-            } else {
-              context.showMessage(message: "Success".tl);
+            try {
+              final ok = await source.reLogin();
+              if (!mounted) return;
+              context.showMessage(
+                message: ok ? "Success".tl : "Error".tl,
+              );
+            } catch (e, s) {
+              Log.error("ComicSourcePage", "Failed to re-login: $e", s);
+              if (!mounted) return;
+              context.showMessage(message: formatUserError(e));
+            } finally {
+              if (mounted) {
+                setState(() {
+                  _reLogin[source.key] = false;
+                });
+              }
             }
-            setState(() {
-              _reLogin[source.key] = false;
-            });
           },
           trailing: loading
               ? const SizedBox.square(
@@ -2115,15 +2156,14 @@ class _LoginPageState extends State<_LoginPage> {
         loading = true;
       });
       widget.config.login!(username, password).then((value) {
+        if (!mounted) return;
         if (value.error) {
-          context.showMessage(message: value.errorMessage!);
+          context.showMessage(message: value.errorMessage ?? "Error".tl);
           setState(() {
             loading = false;
           });
         } else {
-          if (mounted) {
-            context.pop();
-          }
+          context.pop();
         }
       });
     } else if (widget.config.validateCookies != null) {
@@ -2137,8 +2177,11 @@ class _LoginPageState extends State<_LoginPage> {
         if (value) {
           widget.source.data['account'] = 'ok';
           widget.source.saveData();
-          context.pop();
+          if (mounted) {
+            context.pop();
+          }
         } else {
+          if (!mounted) return;
           context.showMessage(message: "Invalid cookies".tl);
           setState(() {
             loading = false;
@@ -2154,9 +2197,10 @@ class _LoginPageState extends State<_LoginPage> {
     var title = '';
     bool success = false;
     bool checking = false;
+    bool webviewClosed = false;
 
     void validate(InAppWebViewController c) async {
-      if (success || checking) return;
+      if (success || checking || webviewClosed) return;
       if (widget.config.checkLoginStatus != null &&
           widget.config.checkLoginStatus!(url, title)) {
         if (!isLoginWebsiteMatch(loginWebsite, url)) {
@@ -2177,11 +2221,13 @@ class _LoginPageState extends State<_LoginPage> {
               mappedLocalStorage[item.key!] = item.value;
             }
           }
-          if (!isLoginWebsiteMatch(loginWebsite, url)) {
-            Log.warning(
-              "ComicSourcePage",
-              "Aborting login capture after origin change: ${MyLogInterceptor.safeUrl(url)}",
-            );
+          if (webviewClosed || !isLoginWebsiteMatch(loginWebsite, url)) {
+            if (!webviewClosed) {
+              Log.warning(
+                "ComicSourcePage",
+                "Aborting login capture after origin change: ${MyLogInterceptor.safeUrl(url)}",
+              );
+            }
             return;
           }
           widget.source.data['_localStorage'] = mappedLocalStorage;
@@ -2192,7 +2238,10 @@ class _LoginPageState extends State<_LoginPage> {
           );
           success = true;
           widget.config.onLoginWithWebviewSuccess?.call();
-          App.mainNavigatorKey?.currentContext?.pop();
+          final navContext = App.mainNavigatorKey?.currentContext;
+          if (!webviewClosed && navContext != null && navContext.mounted) {
+            navContext.pop();
+          }
         } finally {
           checking = false;
         }
@@ -2213,6 +2262,7 @@ class _LoginPageState extends State<_LoginPage> {
         },
       ),
     );
+    webviewClosed = true;
     if (success) {
       widget.source.data['account'] = 'ok';
       widget.source.saveData();
@@ -2363,6 +2413,26 @@ String? _registrableHost(String host) {
     return labels.sublist(labels.length - 3).join('.');
   }
   return lastTwo;
+}
+
+@visibleForTesting
+String? extractSourceFileNameFromUrl(String url) {
+  final trimmed = url.trim();
+  if (!isHttpSourceUrl(trimmed)) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return null;
+  final fileName = uri.pathSegments.lastWhere(
+    (segment) => segment.isNotEmpty,
+    orElse: () => '',
+  );
+  if (fileName.isEmpty ||
+      fileName == '.' ||
+      fileName == '..' ||
+      fileName.contains('/') ||
+      fileName.contains('\\')) {
+    return null;
+  }
+  return fileName;
 }
 
 @visibleForTesting

@@ -82,9 +82,12 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   }
 
   _DragListener? _imageFavoriteDragListener;
+  Timer? _dragListenerTimer;
 
   void addDragListener() async {
     if (!mounted) return;
+    final gestureDetector = _gestureDetectorState;
+    if (gestureDetector == null) return;
     var readerMode = context.reader.mode;
 
     // 横向阅读的时候, 如果纵向滑就触发收藏, 纵向阅读的时候, 如果横向滑动就触发收藏
@@ -112,9 +115,9 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           },
         );
       }
-      _gestureDetectorState!.addDragListener(_imageFavoriteDragListener!);
+      gestureDetector.addDragListener(_imageFavoriteDragListener!);
     } else if (_imageFavoriteDragListener != null) {
-      _gestureDetectorState!.removeDragListener(_imageFavoriteDragListener!);
+      gestureDetector.removeDragListener(_imageFavoriteDragListener!);
     }
   }
 
@@ -127,7 +130,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       }
     });
     super.initState();
-    Future.delayed(const Duration(milliseconds: 200), addDragListener);
+    _dragListenerTimer = Timer(const Duration(milliseconds: 200), addDragListener);
   }
 
   bool _orientationInitialized = false;
@@ -155,6 +158,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
 
   @override
   void dispose() {
+    _dragListenerTimer?.cancel();
     sliderFocus.dispose();
     if (_restoreOrientationOnExit && _entryWasPortrait != null) {
       unawaited(
@@ -357,40 +361,58 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     );
   }
 
-  bool isLiked() {
+  bool isLiked([int? imagePage]) {
+    final reader = context.reader;
+    int resolvedPage;
+    if (imagePage != null) {
+      resolvedPage = imagePage;
+    } else {
+      final images = reader.images;
+      if (images == null || images.isEmpty) {
+        return false;
+      }
+      resolvedPage =
+          reader.imageLayout.range(reader.page).$1 +
+          1 +
+          reader.chapterPages.offset;
+    }
     return ImageFavoriteManager().has(
-      context.reader.cid,
-      context.reader.type.sourceKey,
-      context.reader.eid,
-      context.reader.page + context.reader.chapterPages.offset,
-      context.reader.chapter,
+      reader.cid,
+      reader.type.sourceKey,
+      reader.eid,
+      resolvedPage,
+      reader.chapter,
     );
   }
 
   void addImageFavorite() async {
     try {
-      String id = context.reader.cid;
-      int ep = context.reader.chapter;
-      String eid = context.reader.eid;
-      String title = context.reader.history!.title;
-      String subTitle = context.reader.history!.subtitle;
-      int maxPage = context.reader.chapterPages.original.length;
+      final reader = context.reader;
+      final history = reader.history;
+      if (history == null) return;
+      String id = reader.cid;
+      int ep = reader.chapter;
+      String eid = reader.eid;
+      String title = history.title;
+      String subTitle = history.subtitle;
+      final original = reader.chapterPages.original;
+      if (original.isEmpty) return;
+      int maxPage = original.length;
       int? page = await selectImage();
-      if (page == null) return;
-      page += 1 + context.reader.chapterPages.offset;
-      String sourceKey = context.reader.type.sourceKey;
-      String imageKey = context.reader.chapterPages.original[page - 1];
-      List<String> tags = context.reader.widget.tags;
-      String author = context.reader.widget.author;
+      if (!mounted || page == null) return;
+      page += 1 + reader.chapterPages.offset;
+      if (page < 1 || page > original.length) return;
+      String sourceKey = reader.type.sourceKey;
+      String imageKey = original[page - 1];
+      List<String> tags = reader.widget.tags;
+      String author = reader.widget.author;
 
       var epName =
-          context.reader.widget.chapters?.titles.elementAtOrNull(
-            context.reader.chapter - 1,
-          ) ??
-          "E${context.reader.chapter}";
+          reader.widget.chapters?.titles.elementAtOrNull(reader.chapter - 1) ??
+          "E${reader.chapter}";
       var translatedTags = tags.map((e) => e.translateTagsToCN).toList();
 
-      if (isLiked()) {
+      if (isLiked(page)) {
         if (page == firstPage) {
           showToast(
             message: "The cover cannot be uncollected here".tl,
@@ -491,7 +513,9 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       update();
     } catch (e, stackTrace) {
       Log.error("Image Favorite", e, stackTrace);
-      showToast(message: formatUserError(e), context: context, seconds: 1);
+      if (mounted) {
+        showToast(message: formatUserError(e), context: context, seconds: 1);
+      }
     }
   }
 
@@ -1202,8 +1226,10 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         return Positioned.fill(
           child: _SelectImageOverlayContent(
             onTap: (offset) {
-              completer.complete(offset);
-              entry!.remove();
+              if (!completer.isCompleted) {
+                completer.complete(offset);
+                entry?.remove();
+              }
             },
             onDispose: () {
               if (!completer.isCompleted) {
@@ -1241,20 +1267,28 @@ class _BatteryWidgetState extends State<_BatteryWidget> {
 
   void _checkBatteryAvailability() async {
     try {
-      _batteryLevel = await _battery.batteryLevel;
-      state = await _battery.batteryState;
+      final level = await _battery.batteryLevel;
+      final batteryState = await _battery.batteryState;
+      if (!mounted) return;
+      _batteryLevel = level;
+      state = batteryState;
       if (_batteryLevel > 0 && state != BatteryState.unknown) {
         setState(() {
           _hasBattery = true;
         });
         _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+          if (!mounted) {
+            timer.cancel();
+            return;
+          }
           _battery.batteryLevel.then((level) {
+            if (!mounted) return;
             if (_batteryLevel != level) {
               setState(() {
                 _batteryLevel = level;
               });
             }
-          });
+          }).catchError((_) {});
         });
       }
     } catch (_) {
@@ -1356,6 +1390,10 @@ class _ClockWidgetState extends State<_ClockWidget> {
     super.initState();
     _currentTime = _getCurrentTime();
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
       final time = _getCurrentTime();
       if (_currentTime != time) {
         setState(() {

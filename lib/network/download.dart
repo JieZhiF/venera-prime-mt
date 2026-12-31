@@ -2750,6 +2750,13 @@ class ArchiveDownloadTask extends DownloadTask {
 
   bool _isError = false;
 
+  bool _cancelled = false;
+
+  bool _isCancelling = false;
+
+  @override
+  bool get isCancelling => _isCancelling;
+
   void _setError(String message) {
     _isRunning = false;
     _isError = true;
@@ -2771,10 +2778,18 @@ class ArchiveDownloadTask extends DownloadTask {
 
   @override
   void cancel() async {
+    if (_isCancelling) return;
+    _isCancelling = true;
+    _cancelled = true;
     _requestBackgroundCancellation();
     _isRunning = false;
     try {
       await _downloader?.stop();
+      try {
+        await settled;
+      } catch (_) {
+        // The active run reports its own error; cancellation still owns cleanup.
+      }
       try {
         await _extracting;
       } catch (_) {
@@ -2792,11 +2807,13 @@ class ArchiveDownloadTask extends DownloadTask {
         FilePath.join(App.cachePath, 'archive_staging_$_taskKey'),
       ).deleteIgnoreError(recursive: true);
       path = null;
+      _createdDownloadDirectory = false;
       LocalManager().removeTask(this);
     } catch (error) {
       _backgroundTask?.addError(error.toString());
       rethrow;
     } finally {
+      _isCancelling = false;
       _finishBackgroundCancellation();
     }
   }
@@ -2858,11 +2875,12 @@ class ArchiveDownloadTask extends DownloadTask {
 
   @override
   void resume() {
+    if (_cancelled) return;
     _runSerialized(_resume, _setError);
   }
 
   Future<void> _resume() async {
-    if (_isRunning) {
+    if (_isRunning || _cancelled) {
       return;
     }
     _isError = false;
@@ -2878,6 +2896,9 @@ class ArchiveDownloadTask extends DownloadTask {
         comicType,
         comic.title,
       );
+      if (_cancelled || !_isRunning) {
+        return;
+      }
       final existed = await dir.exists();
       if (!existed) {
         try {
@@ -2889,6 +2910,10 @@ class ArchiveDownloadTask extends DownloadTask {
       }
       path = dir.path;
       _createdDownloadDirectory = !existed;
+      if (_cancelled || !_isRunning) {
+        await _cleanupCreatedDirectory();
+        return;
+      }
     }
 
     if (path == null || !LocalManager().isManagedPath(path!)) {
@@ -2896,16 +2921,29 @@ class ArchiveDownloadTask extends DownloadTask {
       return;
     }
 
+    if (_cancelled || !_isRunning) {
+      return;
+    }
+
     final archiveFile = _archiveFile;
 
     Log.info("Download", "Downloading ${MyLogInterceptor.safeUrl(archiveUrl)}");
 
-    _downloader = FileDownloader(archiveUrl, archiveFile.path);
+    final downloader = FileDownloader(archiveUrl, archiveFile.path);
+    _downloader = downloader;
+    if (_cancelled || !_isRunning) {
+      await downloader.stop();
+      return;
+    }
 
     bool isDownloaded = false;
 
     try {
-      await for (var status in _downloader!.start()) {
+      await for (var status in downloader.start()) {
+        if (_cancelled || !_isRunning) {
+          await downloader.stop();
+          return;
+        }
         _currentBytes = status.downloadedBytes;
         _expectedBytes = status.totalBytes;
         _message =
@@ -2915,12 +2953,13 @@ class ArchiveDownloadTask extends DownloadTask {
         notifyListeners();
       }
     } catch (e) {
+      if (_cancelled) return;
       await _cleanupCreatedDirectory();
       _setError("Error: $e");
       return;
     }
 
-    if (!_isRunning) {
+    if (_cancelled || !_isRunning) {
       return;
     }
 
@@ -2937,6 +2976,7 @@ class ArchiveDownloadTask extends DownloadTask {
       _extracting = extracting;
       await extracting;
     } catch (e) {
+      if (_cancelled) return;
       await _cleanupCreatedDirectory();
       _setError("Failed to extract archive: $e");
       return;
@@ -2944,7 +2984,7 @@ class ArchiveDownloadTask extends DownloadTask {
       _extracting = null;
     }
 
-    if (!_isRunning) return;
+    if (_cancelled || !_isRunning) return;
     await archiveFile.deleteIgnoreError();
 
     await LocalManager().completeTask(this);
@@ -3000,18 +3040,22 @@ class ArchiveDownloadTask extends DownloadTask {
       .._manualPaused = json["manualPaused"] == true;
   }
 
-  String _findCover() {
-    var files = Directory(path!).listSync();
+  @visibleForTesting
+  static String findCoverInDirectory(Directory directory) {
+    final files = directory.listSync().whereType<File>().toList();
+    if (files.isEmpty) {
+      return '';
+    }
     for (var f in files) {
       if (f.name.startsWith('cover')) {
         return f.name;
       }
     }
-    files.sort((a, b) {
-      return a.name.compareTo(b.name);
-    });
+    files.sort((a, b) => a.name.compareTo(b.name));
     return files.first.name;
   }
+
+  String _findCover() => findCoverInDirectory(Directory(path!));
 
   @override
   LocalComic toLocalComic() {

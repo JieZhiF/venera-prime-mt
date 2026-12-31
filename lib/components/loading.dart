@@ -183,14 +183,14 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
       } else {
         setState(() {
           isLoading = false;
-          error = value.errorMessage!;
+          error = value.errorMessage ?? 'Unknown error'.tl;
         });
       }
     });
   }
 
   Widget buildError() {
-    return NetworkError(message: error!, retry: retry);
+    return NetworkError(message: error ?? 'Unknown error'.tl, retry: retry);
   }
 
   @override
@@ -210,7 +210,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
         } else {
           setState(() {
             isLoading = false;
-            error = value.errorMessage!;
+            error = value.errorMessage ?? 'Unknown error'.tl;
           });
         }
       });
@@ -248,6 +248,8 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
 
   int? _maxPage;
 
+  int _generation = 0;
+
   Future<Res<List<S>>> loadData(int page);
 
   Widget? buildFrame(BuildContext context, Widget child) => null;
@@ -264,7 +266,9 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
     if (_maxPage != null && _page > _maxPage!) return;
     if (_isLoading) return;
     _isLoading = true;
+    final gen = _generation;
     loadData(_page).then((value) {
+      if (gen != _generation) return;
       _isLoading = false;
       if (mounted) {
         if (value.success) {
@@ -272,6 +276,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
           if (value.subData is int) {
             _maxPage = value.subData as int;
           }
+          if (data == null) return;
           setState(() {
             data!.addAll(value.data);
           });
@@ -287,20 +292,24 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
   }
 
   void reset() {
+    _generation++;
     setState(() {
       _isFirstLoading = true;
       _isLoading = false;
       data = null;
       _error = null;
       _page = 1;
+      _maxPage = null;
     });
     firstLoad();
   }
 
   void firstLoad() {
+    final gen = _generation;
     Future.microtask(() {
+      if (!mounted || gen != _generation) return;
       loadData(_page).then((value) {
-        if (!mounted) return;
+        if (!mounted || gen != _generation) return;
         if (value.success) {
           _page++;
           if (value.subData is int) {
@@ -313,7 +322,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
         } else {
           setState(() {
             _isFirstLoading = false;
-            _error = value.errorMessage!;
+            _error = value.errorMessage ?? 'Unknown error'.tl;
           });
         }
       });

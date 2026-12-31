@@ -1,4 +1,5 @@
 import 'dart:async' show Future, StreamController;
+import 'dart:convert' show utf8;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -56,7 +57,9 @@ class ImageFavoritesProvider
       if (gotImageKey) {
         rethrow;
       } else {
+        checkStop?.call();
         imageKey = await getImageKey();
+        checkStop?.call();
         image = await getImageFromNetwork(imageKey, chunkEvents, checkStop);
       }
     }
@@ -64,8 +67,14 @@ class ImageFavoritesProvider
     return image;
   }
 
+  static String cacheFileNameForKey(String key) =>
+      md5.convert(utf8.encode(key)).toString();
+
+  static String _legacyCacheFileNameForKey(String key) =>
+      md5.convert(key.codeUnits).toString();
+
   Future<void> writeToCache(Uint8List image) async {
-    var fileName = md5.convert(key.codeUnits).toString();
+    var fileName = cacheFileNameForKey(key);
     var file = File(FilePath.join(App.cachePath, 'image_favorites', fileName));
     if (!file.existsSync()) {
       file.createSync(recursive: true);
@@ -74,24 +83,38 @@ class ImageFavoritesProvider
   }
 
   Future<Uint8List?> readFromCache() async {
-    var fileName = md5.convert(key.codeUnits).toString();
+    var fileName = cacheFileNameForKey(key);
     var file = File(FilePath.join(App.cachePath, 'image_favorites', fileName));
-    if (!file.existsSync()) {
-      return null;
+    if (file.existsSync()) {
+      return await file.readAsBytes();
     }
-    return await file.readAsBytes();
+    final legacyName = _legacyCacheFileNameForKey(key);
+    if (legacyName != fileName) {
+      final legacyFile = File(
+        FilePath.join(App.cachePath, 'image_favorites', legacyName),
+      );
+      if (legacyFile.existsSync()) {
+        return await legacyFile.readAsBytes();
+      }
+    }
+    return null;
   }
 
   /// Delete a image favorite cache
   static Future<void> deleteFromCache(ImageFavorite imageFavorite) async {
     // Current cache keys include chapter identity; also remove the legacy
-    // image-only key created by older versions.
+    // image-only key and legacy truncated codeUnits hash created by older versions.
     final keys = <String>{
       "ImageFavorites ${imageFavorite.imageKey}@${imageFavorite.sourceKey}@${imageFavorite.id}@${imageFavorite.eid}",
       imageFavorite.imageKey,
     };
-    for (final key in keys) {
-      final fileName = md5.convert(key.codeUnits).toString();
+    final fileNames = <String>{
+      for (final key in keys) ...[
+        cacheFileNameForKey(key),
+        _legacyCacheFileNameForKey(key),
+      ],
+    };
+    for (final fileName in fileNames) {
       final file = File(FilePath.join(App.cachePath, 'image_favorites', fileName));
       if (file.existsSync()) {
         await file.delete();
@@ -156,8 +179,19 @@ class ImageFavoritesProvider
     if (comicSource == null) {
       throw "Error: Comic source not found.";
     }
-    var res = await comicSource.loadComicPages!(cid, eid);
-    return res.data[page - 1];
+    final loadComicPages = comicSource.loadComicPages;
+    if (loadComicPages == null) {
+      throw "Error: Comic source does not support loading pages.";
+    }
+    var res = await loadComicPages(cid, eid);
+    if (res.error) {
+      throw res.errorMessage ?? "Error: Failed to load comic pages.";
+    }
+    final pages = res.data;
+    if (page < 1 || page > pages.length) {
+      throw RangeError.range(page, 1, pages.length, 'page');
+    }
+    return pages[page - 1];
   }
 
   @override

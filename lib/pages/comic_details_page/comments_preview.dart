@@ -26,6 +26,12 @@ class _CommentsPartState extends State<_CommentsPart> {
   }
 
   @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return MultiSliver(
       children: [
@@ -38,6 +44,7 @@ class _CommentsPartState extends State<_CommentsPart> {
                 IconButton(
                   icon: const Icon(Icons.chevron_left),
                   onPressed: () {
+                    if (!scrollController.hasClients) return;
                     scrollController.animateTo(
                       scrollController.position.pixels - 340,
                       duration: const Duration(milliseconds: 200),
@@ -48,6 +55,7 @@ class _CommentsPartState extends State<_CommentsPart> {
                 IconButton(
                   icon: const Icon(Icons.chevron_right),
                   onPressed: () {
+                    if (!scrollController.hasClients) return;
                     scrollController.animateTo(
                       scrollController.position.pixels + 340,
                       duration: const Duration(milliseconds: 200),

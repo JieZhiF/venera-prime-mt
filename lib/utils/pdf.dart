@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'package:flutter_saf/flutter_saf.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/local.dart';
@@ -23,13 +24,18 @@ Future<void> _createPdfFromComic({
       : FilePath.join(localPath, comic.directory);
 
   // add cover
-  images.add(FilePath.join(baseDir, comic.cover));
+  final coverPath = FilePath.join(baseDir, comic.cover);
+  images.add(coverPath);
 
   bool multiChapters = comic.chapters != null;
 
   void reorderFiles(List<FileSystemEntity> files) {
     files.removeWhere(
-        (element) => element is! File || element.path.startsWith('cover'));
+      (element) =>
+          element is! File ||
+          element.name.toLowerCase().startsWith('cover.') ||
+          element.path == coverPath,
+    );
     files.sort((a, b) {
       var aName = (a as File).basenameWithoutExt;
       var bName = (b as File).basenameWithoutExt;
@@ -70,18 +76,22 @@ Future<void> _createPdfFromComic({
 }
 
 Future<Isolate> _runIsolate(
-    LocalComic comic, String savePath, SendPort sendPort) {
+  LocalComic comic,
+  String savePath,
+  SendPort sendPort, {
+  SendPort? onError,
+  SendPort? onExit,
+}) {
   var localPath = LocalManager().path;
   return Isolate.spawn<SendPort>(
-    (sendPort) => overrideIO(
-      () async {
+    (sendPort) => overrideIO(() async {
+      final receivePort = ReceivePort();
+      Completer<Image>? completer;
+      try {
         if (App.isAndroid) {
           await SAFTaskWorker().init();
         }
-        var receivePort = ReceivePort();
         sendPort.send(receivePort.sendPort);
-
-        Completer<Image>? completer;
 
         Future<Image> decodeImage(Uint8List data) async {
           if (completer != null) {
@@ -93,12 +103,18 @@ Future<Isolate> _runIsolate(
         }
 
         receivePort.listen((message) {
+          final current = completer;
+          if (current == null || current.isCompleted) {
+            return;
+          }
           if (message is Image) {
-            if (completer == null) {
-              throw Exception('No image is being decoded');
-            }
-            completer!.complete(message);
             completer = null;
+            current.complete(message);
+          } else if (message is Map && message.containsKey('decodeError')) {
+            completer = null;
+            current.completeError(
+              StateError(message['decodeError'].toString()),
+            );
           }
         });
 
@@ -110,33 +126,92 @@ Future<Isolate> _runIsolate(
         );
 
         sendPort.send(null);
-      },
-    ),
+      } catch (e, s) {
+        sendPort.send({'error': e.toString(), 'stack': s.toString()});
+      } finally {
+        receivePort.close();
+      }
+    }),
     sendPort,
+    onError: onError,
+    onExit: onExit,
   );
 }
 
 Future<File> createPdfFromComicIsolate(LocalComic comic, String savePath) async {
-  var receivePort = ReceivePort();
+  final receivePort = ReceivePort();
+  final errorPort = ReceivePort();
+  final exitPort = ReceivePort();
   SendPort? sendPort;
   Isolate? isolate;
-  var completer = Completer<void>();
+  final completer = Completer<void>();
+
+  void completeError(Object error, [StackTrace? stackTrace]) {
+    if (!completer.isCompleted) {
+      completer.completeError(error, stackTrace);
+    }
+  }
+
   receivePort.listen((message) {
     if (message is SendPort) {
       sendPort = message;
     } else if (message is Uint8List) {
-      Image.decodeImage(message).then((image) {
-        sendPort!.send(image);
-      });
+      final replyPort = sendPort;
+      if (replyPort == null) {
+        completeError(StateError('PDF isolate sent image before handshake'));
+        return;
+      }
+      Image.decodeImage(message).then(
+        (image) => replyPort.send(image),
+        onError: (Object error, StackTrace stackTrace) {
+          replyPort.send({'decodeError': '$error'});
+        },
+      );
+    } else if (message is Map && message.containsKey('error')) {
+      final stackText = message['stack'];
+      completeError(
+        StateError(message['error'].toString()),
+        stackText is String ? StackTrace.fromString(stackText) : null,
+      );
     } else if (message == null) {
-      receivePort.close();
-      completer.complete();
-      isolate!.kill();
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
     }
   });
-  isolate = await _runIsolate(comic, savePath, receivePort.sendPort);
-  await completer.future;
-  return File(savePath);
+
+  errorPort.listen((message) {
+    if (message is List && message.isNotEmpty) {
+      final stackText = message.length > 1 ? message[1] : null;
+      completeError(
+        StateError(message[0].toString()),
+        stackText is String ? StackTrace.fromString(stackText) : null,
+      );
+    } else {
+      completeError(StateError('PDF isolate error: $message'));
+    }
+  });
+
+  exitPort.listen((_) {
+    completeError(StateError('PDF isolate exited unexpectedly'));
+  });
+
+  try {
+    isolate = await _runIsolate(
+      comic,
+      savePath,
+      receivePort.sendPort,
+      onError: errorPort.sendPort,
+      onExit: exitPort.sendPort,
+    );
+    await completer.future;
+    return File(savePath);
+  } finally {
+    isolate?.kill(priority: Isolate.immediate);
+    receivePort.close();
+    errorPort.close();
+    exitPort.close();
+  }
 }
 
 class PdfGenerator {
@@ -388,18 +463,45 @@ class PdfGenerator {
         .substring(0, 14);
   }
 
+  static const int _maxPdfImagePixels = 25 * 1000 * 1000;
+
   Future<({int width, int height, Uint8List data})> _getImage(
       String imagePath) async {
-    var data = await File(imagePath).readAsBytes();
+    final normalizedPath = imagePath.replaceFirst('file://', '');
+    var data = await File(normalizedPath).readAsBytes();
     var image = await decodeImage(data);
-    var width = image.width;
-    var height = image.height;
+    final srcWidth = image.width;
+    final srcHeight = image.height;
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      throw StateError('Invalid image dimensions: ${srcWidth}x$srcHeight');
+    }
+    int width = srcWidth;
+    int height = srcHeight;
+    if (srcWidth * srcHeight > _maxPdfImagePixels) {
+      final scale = math.sqrt(_maxPdfImagePixels / (srcWidth * srcHeight));
+      width = (srcWidth * scale).floor().clamp(1, srcWidth);
+      height = (srcHeight * scale).floor().clamp(1, srcHeight);
+    }
     data = Uint8List(width * height * 3);
-    for (var i = 0; i < width * height; i++) {
-      var pixel = image.getPixelAtIndex(i);
-      data[i * 3] = pixel.r;
-      data[i * 3 + 1] = pixel.g;
-      data[i * 3 + 2] = pixel.b;
+    if (width == srcWidth && height == srcHeight) {
+      for (var i = 0; i < width * height; i++) {
+        var pixel = image.getPixelAtIndex(i);
+        data[i * 3] = pixel.r;
+        data[i * 3 + 1] = pixel.g;
+        data[i * 3 + 2] = pixel.b;
+      }
+    } else {
+      for (var y = 0; y < height; y++) {
+        final sy = (y * srcHeight ~/ height).clamp(0, srcHeight - 1);
+        for (var x = 0; x < width; x++) {
+          final sx = (x * srcWidth ~/ width).clamp(0, srcWidth - 1);
+          final pixel = image.getPixelAtIndex(sy * srcWidth + sx);
+          final dst = (y * width + x) * 3;
+          data[dst] = pixel.r;
+          data[dst + 1] = pixel.g;
+          data[dst + 2] = pixel.b;
+        }
+      }
     }
     data = tdeflCompressData(data, true, true, 9);
     return (width: width, height: height, data: data);

@@ -17,6 +17,7 @@ import 'package:venera/pages/favorites/favorites_page.dart';
 import 'package:venera/utils/cbz.dart';
 import 'package:venera/utils/epub.dart';
 import 'package:venera/utils/error_message.dart';
+import 'package:venera/utils/ext.dart';
 import 'package:venera/utils/import_comic.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/pdf.dart';
@@ -965,6 +966,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           text: "Delete".tl,
           onClick: () {
             deleteComics(selectedComics.keys.toList()).then((value) {
+              if (!mounted) return;
               if (value) {
                 setState(() {
                   multiSelectMode = false;
@@ -1120,12 +1122,18 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             MenuEntry(
               icon: Icons.edit_outlined,
               text: 'Rename folder'.tl,
-              onClick: () => _folderName(
-                id: folder,
-                name: LocalManager().library.folders
-                    .firstWhere((f) => f.id == folder)
-                    .name,
-              ),
+              onClick: () {
+                final targetFolder = LocalManager().library.folders
+                    .firstWhereOrNull((f) => f.id == folder);
+                if (targetFolder == null) {
+                  setState(() {
+                    folder = null;
+                  });
+                  update();
+                  return;
+                }
+                _folderName(id: folder, name: targetFolder.name);
+              },
             ),
             MenuEntry(
               icon: Icons.folder_delete_outlined,
@@ -1435,6 +1443,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                   text: "Delete".tl,
                   onClick: () {
                     deleteComics([c as LocalComic]).then((value) {
+                      if (!mounted) return;
                       if (value && multiSelectMode) {
                         setState(() {
                           multiSelectMode = false;
@@ -1717,7 +1726,7 @@ void showDeleteChaptersPopWindow(BuildContext context, LocalComic comic) {
                   itemCount: comic.downloadedChapters.length,
                   itemBuilder: (context, index) {
                     var id = comic.downloadedChapters[index];
-                    var chapter = comic.chapters![id] ?? "Unknown Chapter";
+                    var chapter = comic.chapters?[id] ?? "Unknown Chapter";
                     return CheckboxListTile(
                       title: Text(chapter),
                       value: chapters.contains(id),
@@ -1746,10 +1755,15 @@ void showDeleteChaptersPopWindow(BuildContext context, LocalComic comic) {
                   children: [
                     FilledButton(
                       onPressed: () {
-                        Future.delayed(const Duration(milliseconds: 200), () {
-                          LocalManager().deleteComicChapters(comic, chapters);
-                        });
-                        App.rootContext.pop();
+                        final toDelete = List<String>.from(chapters);
+                        if (toDelete.isNotEmpty) {
+                          Future.delayed(const Duration(milliseconds: 200), () {
+                            LocalManager().deleteComicChapters(comic, toDelete);
+                          });
+                        }
+                        if (context.mounted) {
+                          Navigator.of(context).pop();
+                        }
                       },
                       child: Text("Submit".tl),
                     ),

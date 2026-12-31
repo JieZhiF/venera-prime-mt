@@ -1,6 +1,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'package:venera/foundation/chapter_trim.dart';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -494,10 +495,20 @@ class _ReaderState extends State<Reader>
     if (chapter < 1) {
       chapter = 1;
     }
-    if (widget.initialChapterGroup != null) {
-      for (int i = 0; i < (widget.initialChapterGroup! - 1); i++) {
-        chapter += widget.chapters!.getGroupByIndex(i).length;
+    final chapters = widget.chapters;
+    if (widget.initialChapterGroup != null &&
+        chapters != null &&
+        chapters.isGrouped) {
+      final groupLimit = math.min(
+        widget.initialChapterGroup! - 1,
+        chapters.groupCount,
+      );
+      for (int i = 0; i < groupLimit; i++) {
+        chapter += chapters.getGroupByIndex(i).length;
       }
+    }
+    if (chapters != null && chapters.length > 0) {
+      chapter = chapter.clamp(1, chapters.length);
     }
     if (widget.initialPage != null) {
       page = widget.initialPage!;
@@ -731,11 +742,13 @@ class _ReaderState extends State<Reader>
         history!.page = imageLayout.range(page).$1 + 1 + chapterPages.offset;
       }
       history!.maxPage = chapterPages.original.length;
-      if (widget.chapters?.isGrouped ?? false) {
+      final chapters = widget.chapters;
+      if (chapters != null && chapters.isGrouped && chapters.groupCount > 0) {
         int g = 0;
-        int c = chapter;
-        while (c > widget.chapters!.getGroupByIndex(g).length) {
-          c -= widget.chapters!.getGroupByIndex(g).length;
+        int c = chapter.clamp(1, math.max(1, chapters.length));
+        while (g < chapters.groupCount - 1 &&
+            c > chapters.getGroupByIndex(g).length) {
+          c -= chapters.getGroupByIndex(g).length;
           g++;
         }
         history!.readEpisode.add('${g + 1}-$c');

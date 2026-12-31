@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:venera/foundation/app.dart';
@@ -576,8 +578,10 @@ abstract final class TempCleanup {
         for (final fav in comic.images) {
           final currentKey =
               'ImageFavorites ${fav.imageKey}@${fav.sourceKey}@${fav.id}@${fav.eid}';
+          validNames.add(md5.convert(utf8.encode(currentKey)).toString());
           validNames.add(md5.convert(currentKey.codeUnits).toString());
           if (fav.imageKey.isNotEmpty) {
+            validNames.add(md5.convert(utf8.encode(fav.imageKey)).toString());
             validNames.add(md5.convert(fav.imageKey.codeUnits).toString());
           }
         }

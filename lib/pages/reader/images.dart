@@ -142,6 +142,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
         });
       }
     }
+    if (!mounted) return;
     context.readerScaffold.update();
   }
 
@@ -284,6 +285,7 @@ class _GalleryModeState extends State<_GalleryMode>
         }
       });
     }
+    controller.dispose();
     super.dispose();
   }
 
@@ -333,7 +335,7 @@ class _GalleryModeState extends State<_GalleryMode>
     controller = PageController(initialPage: reader.page);
     reader._imageViewController = this;
     Future.microtask(() {
-      context.readerScaffold.setFloatingButton(0);
+      if (mounted) context.readerScaffold.setFloatingButton(0);
     });
     _scheduleCache(reader.page);
     super.initState();
@@ -408,11 +410,14 @@ class _GalleryModeState extends State<_GalleryMode>
     required bool shouldPreCache,
     required bool shouldPreCacheLocal,
   }) {
-    if (isChapterCommentsPage(page)) return;
+    final images = reader.images;
+    if (isChapterCommentsPage(page) || images == null || images.isEmpty) {
+      return;
+    }
     var (startIndex, endIndex) = getPageImagesRange(page);
     for (int i = startIndex; i < endIndex; i++) {
-      if (i < 0 || i >= reader.images!.length) continue;
-      final isLocal = reader.images![i].startsWith('file://');
+      if (i < 0 || i >= images.length) continue;
+      final isLocal = images[i].startsWith('file://');
       final doPrecache = isLocal ? shouldPreCacheLocal : shouldPreCache;
       if (doPrecache && reader.twoPageSpread) {
         _precacheSpreadImage(i);
@@ -457,6 +462,9 @@ class _GalleryModeState extends State<_GalleryMode>
     var chapters = reader.widget.chapters;
     if (source == null || chapters == null) return const SizedBox();
     var chapterIndex = reader.chapter - 1;
+    if (chapterIndex < 0 || chapterIndex >= chapters.ids.length) {
+      return const SizedBox();
+    }
     return _EmbeddedChapterCommentsPage(
       comicId: reader.cid,
       epId: chapters.ids.elementAt(chapterIndex),
@@ -539,9 +547,19 @@ class _GalleryModeState extends State<_GalleryMode>
                 );
               } else {
                 var (startIndex, endIndex) = getPageImagesRange(index);
-                List<String> pageImages = reader.images!.sublist(
+                final images = reader.images;
+                if (images == null ||
+                    images.isEmpty ||
+                    startIndex < 0 ||
+                    startIndex >= images.length ||
+                    endIndex <= startIndex) {
+                  return PhotoViewGalleryPageOptions.customChild(
+                    child: const SizedBox(),
+                  );
+                }
+                List<String> pageImages = images.sublist(
                   startIndex,
-                  endIndex,
+                  math.min(endIndex, images.length),
                 );
 
                 final pageState = pageStates[index] ??= _GalleryPageEntry();
@@ -632,12 +650,12 @@ class _GalleryModeState extends State<_GalleryMode>
               if (i == 0) {
                 if (reader.isFirstChapterOfGroup ||
                     !reader.toPrevChapter(toLastPage: true)) {
-                  controller.jumpToPage(1);
+                  if (controller.hasClients) controller.jumpToPage(1);
                 }
                 return;
               } else if (i == totalPages + 1) {
                 if (reader.isLastChapterOfGroup || !reader.toNextChapter()) {
-                  controller.jumpToPage(totalPages);
+                  if (controller.hasClients) controller.jumpToPage(totalPages);
                 }
                 return;
               } else {
@@ -779,8 +797,10 @@ class _GalleryModeState extends State<_GalleryMode>
 
   @override
   Future<void> animateToPage(int page) {
-    if ((page - controller.page!.round()).abs() > 1) {
-      controller.jumpToPage(page > controller.page! ? page - 1 : page + 1);
+    if (!controller.hasClients) return Future.value();
+    final currentPage = controller.page;
+    if (currentPage != null && (page - currentPage.round()).abs() > 1) {
+      controller.jumpToPage(page > currentPage ? page - 1 : page + 1);
     }
     return controller.animateToPage(
       page,
@@ -791,6 +811,7 @@ class _GalleryModeState extends State<_GalleryMode>
 
   @override
   void toPage(int page) {
+    if (!controller.hasClients) return;
     controller.jumpToPage(page);
   }
 
@@ -1260,10 +1281,9 @@ class _ContinuousModeState extends State<_ContinuousMode>
     reader._imageViewController = this;
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
     cached = List.filled(reader.maxPage + 2, false);
-    Future.delayed(
-      const Duration(milliseconds: 100),
-      () => cacheImages(reader.page),
-    );
+    Future.delayed(const Duration(milliseconds: 100), () {
+      if (mounted) cacheImages(reader.page);
+    });
     super.initState();
   }
 
@@ -1292,11 +1312,15 @@ class _ContinuousModeState extends State<_ContinuousMode>
   @override
   void dispose() {
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
+    _scrollController?.removeListener(onScroll);
+    photoViewController.dispose();
     super.dispose();
   }
 
   void onPositionChanged() {
-    if (_restoringLayout || itemPositionsListener.itemPositions.value.isEmpty) {
+    if (!mounted ||
+        _restoringLayout ||
+        itemPositionsListener.itemPositions.value.isEmpty) {
       return;
     }
     final visible = itemPositionsListener.itemPositions.value.where(
@@ -1316,7 +1340,8 @@ class _ContinuousModeState extends State<_ContinuousMode>
   double? _futurePosition;
 
   void smoothTo(double offset, {bool accelerate = true}) {
-    if (HardwareKeyboard.instance.isShiftPressed) {
+    if (HardwareKeyboard.instance.isShiftPressed ||
+        _scrollController?.hasClients != true) {
       return;
     }
     final animationEnabled = context.reader.enablePageAnimation(
@@ -1363,6 +1388,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
     scrollController
         .animateTo(_futurePosition!, duration: duration, curve: Curves.linear)
         .then((_) {
+          if (!mounted || _scrollController?.hasClients != true) return;
           var current = scrollController.position.pixels;
           if (current == target && current == _futurePosition) {
             _futurePosition = null;
@@ -1391,10 +1417,16 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }
 
   void cacheImages(int current) {
+    final images = reader.images;
+    if (images == null || images.isEmpty) return;
     final localAhead = math.min(preCacheCount, 2);
     for (int i = current + 1; i <= current + preCacheCount; i++) {
-      if (i <= reader.maxPage && !cached[i]) {
-        final imageKey = reader.images![i - 1];
+      if (i >= 1 &&
+          i <= reader.maxPage &&
+          i <= images.length &&
+          i < cached.length &&
+          !cached[i]) {
+        final imageKey = images[i - 1];
         if (imageKey.startsWith('file://')) {
           if (i <= current + localAhead) {
             _precacheImage(i, context);
@@ -1409,6 +1441,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onScroll() {
+    if (_scrollController?.hasClients != true) return;
     if (prepareToPrevChapter) {
       jumpToNextChapter = false;
       jumpToPrevChapter =
@@ -1648,6 +1681,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
         if (photoViewController.scale == 1 || fingers != 1) {
           return;
         }
+        if (_scrollController?.hasClients != true) return;
         Offset offset;
         var sp = scrollController.position;
         if (sp.pixels <= sp.minScrollExtent ||
@@ -1878,7 +1912,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
         event.logicalKey == LogicalKeyboardKey.arrowRight) {
       forward = false;
     }
-    if (forward != null) {
+    if (forward != null && _scrollController?.hasClients == true) {
       _scrollInReadingDirection(
         scrollController.position.viewportDimension * (forward ? .25 : -.25),
       );
@@ -1935,7 +1969,11 @@ ImageProvider _createImageProviderFromKey(
 
 ImageProvider _createImageProvider(int page, BuildContext context) {
   var reader = context.reader;
-  var imageKey = reader.images![page - 1];
+  final images = reader.images;
+  if (images == null || page <= 0 || page > images.length) {
+    throw RangeError.value(page, 'page', 'Image index out of bounds');
+  }
+  var imageKey = images[page - 1];
   return _createImageProviderFromKey(imageKey, context, page);
 }
 
@@ -2024,6 +2062,7 @@ class _SwipeChangeChapterProgressState
   }
 
   void onScroll() {
+    if (controller?.hasClients != true) return;
     var position = controller!.position.pixels;
     var offset = isPrev
         ? controller!.position.minScrollExtent - position

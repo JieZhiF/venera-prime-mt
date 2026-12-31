@@ -468,72 +468,135 @@ Future<void> showInputDialog({
   String? image,
   Uint8List? imageData,
 }) {
-  var controller = TextEditingController(text: initialValue);
-  if (selectInitialValue && initialValue != null) controller.selection = TextSelection(baseOffset: 0, extentOffset: initialValue.length);
-  bool isLoading = false;
-  String? error;
-
   return showDialog(
     context: context,
     builder: (context) {
-      return StatefulBuilder(
-        builder: (context, setState) {
-          return ContentDialog(
-            title: title,
-            content: Column(
-              children: [
-                if (image != null)
-                  SizedBox(
-                    height: 108,
-                    child: Image.network(image, fit: BoxFit.none),
-                  ).paddingBottom(8),
-                if (image == null && imageData != null)
-                  SizedBox(
-                    height: 108,
-                    child: Image.memory(imageData, fit: BoxFit.none),
-                  ).paddingBottom(8),
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    hintText: hintText,
-                    border: const OutlineInputBorder(),
-                    errorText: error,
-                  ),
-                ).paddingHorizontal(12),
-              ],
-            ),
-            actions: [
-              Button.filled(
-                isLoading: isLoading,
-                onPressed: () async {
-                  if (inputValidator != null &&
-                      !inputValidator.hasMatch(controller.text)) {
-                    setState(() => error = "Invalid input");
-                    return;
-                  }
-                  var futureOr = onConfirm(controller.text);
-                  Object? result;
-                  if (futureOr is Future) {
-                    setState(() => isLoading = true);
-                    result = await futureOr;
-                    setState(() => isLoading = false);
-                  } else {
-                    result = futureOr;
-                  }
-                  if (result == null) {
-                    context.pop();
-                  } else {
-                    setState(() => error = result.toString());
-                  }
-                },
-                child: Text(confirmText.tl),
-              ),
-            ],
-          );
-        },
+      return _InputDialog(
+        title: title,
+        hintText: hintText,
+        onConfirm: onConfirm,
+        initialValue: initialValue,
+        selectInitialValue: selectInitialValue,
+        confirmText: confirmText,
+        inputValidator: inputValidator,
+        image: image,
+        imageData: imageData,
       );
     },
   );
+}
+
+class _InputDialog extends StatefulWidget {
+  const _InputDialog({
+    required this.title,
+    this.hintText,
+    required this.onConfirm,
+    this.initialValue,
+    this.selectInitialValue = false,
+    required this.confirmText,
+    this.inputValidator,
+    this.image,
+    this.imageData,
+  });
+
+  final String title;
+  final String? hintText;
+  final FutureOr<Object?> Function(String) onConfirm;
+  final String? initialValue;
+  final bool selectInitialValue;
+  final String confirmText;
+  final RegExp? inputValidator;
+  final String? image;
+  final Uint8List? imageData;
+
+  @override
+  State<_InputDialog> createState() => _InputDialogState();
+}
+
+class _InputDialogState extends State<_InputDialog> {
+  late final TextEditingController controller;
+  bool isLoading = false;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = TextEditingController(text: widget.initialValue);
+    if (widget.selectInitialValue && widget.initialValue != null) {
+      controller.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: widget.initialValue!.length,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ContentDialog(
+      title: widget.title,
+      content: Column(
+        children: [
+          if (widget.image != null)
+            SizedBox(
+              height: 108,
+              child: Image.network(widget.image!, fit: BoxFit.none),
+            ).paddingBottom(8),
+          if (widget.image == null && widget.imageData != null)
+            SizedBox(
+              height: 108,
+              child: Image.memory(widget.imageData!, fit: BoxFit.none),
+            ).paddingBottom(8),
+          TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              hintText: widget.hintText,
+              border: const OutlineInputBorder(),
+              errorText: error,
+            ),
+          ).paddingHorizontal(12),
+        ],
+      ),
+      actions: [
+        Button.filled(
+          isLoading: isLoading,
+          onPressed: () async {
+            if (widget.inputValidator != null &&
+                !widget.inputValidator!.hasMatch(controller.text)) {
+              setState(() => error = "Invalid input");
+              return;
+            }
+            var futureOr = widget.onConfirm(controller.text);
+            Object? result;
+            if (futureOr is Future) {
+              setState(() => isLoading = true);
+              try {
+                result = await futureOr;
+              } finally {
+                if (mounted) {
+                  setState(() => isLoading = false);
+                }
+              }
+              if (!mounted) return;
+            } else {
+              result = futureOr;
+            }
+            if (result == null) {
+              context.pop();
+            } else {
+              setState(() => error = result.toString());
+            }
+          },
+          child: Text(widget.confirmText.tl),
+        ),
+      ],
+    );
+  }
 }
 
 void showInfoDialog({

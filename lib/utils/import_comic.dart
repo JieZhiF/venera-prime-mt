@@ -1,4 +1,4 @@
-import 'dart:math';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -19,6 +19,60 @@ import 'io.dart';
 import 'natural_sort.dart';
 import 'pdf_import.dart';
 import 'temp_cleanup.dart';
+
+@visibleForTesting
+List<String> parseEhViewerCategoryTags(Object? rawCategory) {
+  const categories = [
+    'MISC',
+    'DOUJINSHI',
+    'MANGA',
+    'ARTISTCG',
+    'GAMECG',
+    'IMAGE SET',
+    'COSPLAY',
+    'ASIAN PORN',
+    'NON-H',
+    'WESTERN',
+  ];
+  if (rawCategory is! int || rawCategory <= 0) {
+    return const [];
+  }
+  var value = rawCategory;
+  var index = 0;
+  while (value > 1) {
+    value >>= 1;
+    index++;
+  }
+  if (index < 0 || index >= categories.length) {
+    return const [];
+  }
+  return [categories[index]];
+}
+
+@visibleForTesting
+String allocateUniqueImportDirName(
+  String destPath,
+  String rawName,
+  Set<String> usedLowerNames,
+) {
+  final base = sanitizeFileName(rawName);
+  var candidate = base;
+  var suffix = 1;
+  while (usedLowerNames.contains(candidate.toLowerCase()) ||
+      Directory(FilePath.join(destPath, candidate)).existsSync()) {
+    usedLowerNames.add(candidate.toLowerCase());
+    final suffixText = '($suffix)';
+    final maxBaseBytes = (255 - utf8.encode(suffixText).length).clamp(1, 255);
+    var trimmedBase = sanitizeFileName(base, maxLength: maxBaseBytes);
+    if (trimmedBase.isEmpty) {
+      trimmedBase = 'comic';
+    }
+    candidate = sanitizeFileName('$trimmedBase$suffixText');
+    suffix++;
+  }
+  usedLowerNames.add(candidate.toLowerCase());
+  return candidate;
+}
 
 class _ImportDialogSession {
   _ImportDialogSession({bool withProgress = false}) {
@@ -518,21 +572,7 @@ class ImportComic {
           var comicObj = await _checkSingleComic(
             comicDir,
             title: title,
-            tags: [
-              //1 >> x
-              [
-                "MISC",
-                "DOUJINSHI",
-                "MANGA",
-                "ARTISTCG",
-                "GAMECG",
-                "IMAGE SET",
-                "COSPLAY",
-                "ASIAN PORN",
-                "NON-H",
-                "WESTERN",
-              ][(log(comic['CATEGORY'] as int) / ln2).floor()],
-            ],
+            tags: parseEhViewerCategoryTags(comic['CATEGORY']),
             createTime: downloadTime,
             isCancelled: () => session.cancelled,
           );
@@ -898,6 +938,7 @@ class ImportComic {
 
     Map<String?, List<LocalComic>> result = {};
     final stagedByDir = <String, StagedImportComic>{};
+    final usedTargetNames = <String>{};
     var copyIndex = 0;
     for (var favoriteFolder in comics.keys) {
       if (isCancelled?.call() == true) {
@@ -919,7 +960,11 @@ class ImportComic {
           if (isCancelled?.call() == true) {
             return (comics: result, stagedByDir: stagedByDir, failed: false);
           }
-          final targetName = sanitizeFileName(Directory(c.directory).name);
+          final targetName = allocateUniqueImportDirName(
+            destPath,
+            Directory(c.directory).name,
+            usedTargetNames,
+          );
           final stagedPath = TempCleanup.allocateStagingDirPath(
             destPath,
             copyIndex++,
@@ -1015,7 +1060,7 @@ class ImportComic {
           if (staged != null && staged.requiresRename) {
             committed = await TempCleanup.commitStagedComic(
               staged,
-              replaceExisting: copy,
+              replaceExisting: false,
             );
             directoryName = staged.targetDirName;
           }

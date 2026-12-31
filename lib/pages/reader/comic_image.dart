@@ -91,9 +91,28 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   Timer? _loadingProgressTimer;
   ImageChunkEvent? _pendingLoadingProgress;
 
-  static final Map<int, Size> _cache = {};
+  static const int _kMaxCacheEntries = 512;
+  static final LinkedHashMap<Object, Size> _cache =
+      LinkedHashMap<Object, Size>();
 
-  static clear() => _cache.clear();
+  static void _recordCachedSize(Object key, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    _cache.remove(key);
+    _cache[key] = size;
+    while (_cache.length > _kMaxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
+
+  static Size? _lookupCachedSize(Object key) {
+    final size = _cache.remove(key);
+    if (size != null) {
+      _cache[key] = size;
+    }
+    return size;
+  }
+
+  static void clear() => _cache.clear();
 
   Future<void> reload() async {
     final provider = widget.image;
@@ -140,7 +159,6 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    assert(_imageStream != null);
     _loadingProgressTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _stopListeningToStream();
@@ -230,6 +248,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           _loadingProgressTimer?.cancel();
           _loadingProgressTimer = null;
           _pendingLoadingProgress = null;
+          if (!mounted) return;
           setState(() {
             _lastException = error;
           });
@@ -243,6 +262,10 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _loadingProgressTimer?.cancel();
     _loadingProgressTimer = null;
     _pendingLoadingProgress = null;
+    if (!mounted) {
+      imageInfo.dispose();
+      return;
+    }
     setState(() {
       _replaceImage(info: imageInfo);
       _loadingProgress = null;
@@ -405,14 +428,17 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
         if (_imageInfo != null) {
           // Record the height and the width of the image
-          _cache[widget.image.hashCode] = Size(
-            _imageInfo!.image.width.toDouble(),
-            _imageInfo!.image.height.toDouble(),
+          _recordCachedSize(
+            widget.image,
+            Size(
+              _imageInfo!.image.width.toDouble(),
+              _imageInfo!.image.height.toDouble(),
+            ),
           );
         }
 
-        Size? cacheSize = _cache[widget.image.hashCode];
-        if (cacheSize != null) {
+        Size? cacheSize = _lookupCachedSize(widget.image);
+        if (cacheSize != null && cacheSize.width > 0 && cacheSize.height > 0) {
           if (width == double.infinity) {
             width = constrains.maxWidth;
             height = width * cacheSize.height / cacheSize.width;

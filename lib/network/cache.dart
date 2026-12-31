@@ -1,5 +1,8 @@
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:venera/foundation/app.dart';
 import 'package:venera/network/app_dio.dart';
+import 'package:venera/network/cookie_jar.dart';
 
 class NetworkCache {
   final Uri uri;
@@ -75,6 +78,77 @@ class NetworkCacheManager implements Interceptor {
     return handler.next(err);
   }
 
+  static Map<String, List<String>> _stripSetCookieHeaders(
+    Map<String, List<String>> headers,
+  ) {
+    final cleaned = <String, List<String>>{};
+    headers.forEach((key, value) {
+      final lower = key.toLowerCase();
+      if (lower == 'set-cookie' || lower == 'set-cookie2') {
+        return;
+      }
+      cleaned[key] = List<String>.from(value);
+    });
+    return cleaned;
+  }
+
+  static bool _isCacheControlUncacheable(Headers headers) {
+    final values = headers['cache-control'];
+    if (values == null || values.isEmpty) return false;
+    for (final header in values) {
+      for (final rawDirective in header.split(',')) {
+        final directive = rawDirective.trim().toLowerCase();
+        final name = directive.split('=').first.trim();
+        if (name == 'no-store' || name == 'private') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isSameOrigin(Uri a, Uri b) {
+    int effectivePort(Uri uri) => uri.hasPort
+        ? uri.port
+        : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
+    return a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+        a.host.toLowerCase() == b.host.toLowerCase() &&
+        effectivePort(a) == effectivePort(b);
+  }
+
+  static Headers _buildCachedHeaders(NetworkCache cache) {
+    return Headers.fromMap(_stripSetCookieHeaders(cache.responseHeaders))
+      ..set('venera-cache', 'true');
+  }
+
+  @visibleForTesting
+  static RequestOptions buildHeadRevalidationOptionsForTesting(
+    RequestOptions options,
+  ) => _buildHeadRevalidationOptions(options);
+
+  static RequestOptions _buildHeadRevalidationOptions(RequestOptions options) {
+    final headers = Map<String, dynamic>.from(options.headers);
+    headers.removeWhere((key, _) => key.toLowerCase() == 'cache-time');
+    if (options.extra.containsKey(CookieManagerSql.extraOriginalCookieHeader)) {
+      headers.removeWhere((key, _) => key.toLowerCase() == 'cookie');
+      final originalCookie =
+          options.extra[CookieManagerSql.extraOriginalCookieHeader];
+      if (originalCookie != null && originalCookie.toString().isNotEmpty) {
+        headers['cookie'] = originalCookie;
+      }
+    } else if (App.isInitialized && SingleInstanceCookieJar.instance != null) {
+      headers.removeWhere((key, _) => key.toLowerCase() == 'cookie');
+    }
+    final extra = Map<String, dynamic>.from(options.extra)
+      ..remove(CookieManagerSql.extraOriginalCookieHeader);
+    return options.copyWith(
+      method: 'HEAD',
+      headers: headers,
+      responseType: ResponseType.bytes,
+      extra: extra,
+    );
+  }
+
   @override
   void onRequest(
     RequestOptions options,
@@ -105,8 +179,7 @@ class NetworkCacheManager implements Interceptor {
         Response(
           requestOptions: options,
           data: cache.data,
-          headers: Headers.fromMap(cache.responseHeaders)
-            ..set('venera-cache', 'true'),
+          headers: _buildCachedHeaders(cache),
           statusCode: 200,
         ),
       );
@@ -115,33 +188,34 @@ class NetworkCacheManager implements Interceptor {
         Response(
           requestOptions: options,
           data: cache.data,
-          headers: Headers.fromMap(cache.responseHeaders)
-            ..set('venera-cache', 'true'),
+          headers: _buildCachedHeaders(cache),
           statusCode: 200,
         ),
       );
     } else if (diff < const Duration(hours: 2)) {
-      var o = options.copyWith(method: "HEAD");
+      var o = _buildHeadRevalidationOptions(options);
       var dio = AppDio();
       try {
-        var response = await dio.fetch(o);
+        var response = await dio.fetch<Object?>(o);
         if (response.statusCode == 200 &&
             compareHeaders(cache.responseHeaders, response.headers.map)) {
           return handler.resolve(
             Response(
               requestOptions: options,
               data: cache.data,
-              headers: Headers.fromMap(cache.responseHeaders)
-                ..set('venera-cache', 'true'),
+              headers: _buildCachedHeaders(cache),
               statusCode: 200,
             ),
           );
         }
       } catch (_) {
         // A failed freshness check should fall back to the original GET.
+      } finally {
+        dio.close();
       }
     }
     removeCache(options.uri);
+    options.headers.remove('cache-time');
     handler.next(options);
   }
 
@@ -160,6 +234,7 @@ class NetworkCacheManager implements Interceptor {
       'report-to',
       'server-timing',
       'set-cookie',
+      'set-cookie2',
       'cf-cache-status',
       'cf-request-id',
       'cf-ray',
@@ -199,12 +274,23 @@ class NetworkCacheManager implements Interceptor {
     if (response.statusCode != null && response.statusCode! >= 400) {
       return handler.next(response);
     }
+    if (_isCacheControlUncacheable(response.headers)) {
+      removeCache(response.realUri);
+      return handler.next(response);
+    }
+    final targetUri = response.realUri;
+    if (response.redirects.isNotEmpty &&
+        !_isSameOrigin(response.requestOptions.uri, targetUri)) {
+      return handler.next(response);
+    }
     var size = _calculateSize(response.data);
     if (size != null && size < 1024 * 1024 && size > 0) {
       var cache = NetworkCache(
-        uri: response.requestOptions.uri,
-        requestHeaders: response.requestOptions.headers,
-        responseHeaders: Map.from(response.headers.map),
+        uri: targetUri,
+        requestHeaders: Map<String, dynamic>.from(
+          response.requestOptions.headers,
+        ),
+        responseHeaders: _stripSetCookieHeaders(response.headers.map),
         data: response.data,
         time: DateTime.now(),
         size: size,

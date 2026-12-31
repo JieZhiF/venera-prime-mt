@@ -45,73 +45,83 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   LocalFavoritesManager get manager => LocalFavoritesManager();
 
   bool isLoading = false;
+  bool _pendingUpdate = false;
 
   late String readFilterSelect;
 
   var searchResults = <FavoriteItem>[];
 
-  void updateSearchResult() {
-    setState(() {
-      if (keyword.trim().isEmpty) {
-        searchResults = comics;
-      } else {
-        searchResults = [];
-        for (var comic in comics) {
-          if (matchKeyword(keyword, comic) ||
-              matchKeywordT(keyword, comic) ||
-              matchKeywordS(keyword, comic)) {
-            searchResults.add(comic);
-          }
+  void _syncSearchResults() {
+    if (!searchMode) return;
+    if (keyword.trim().isEmpty) {
+      searchResults = comics;
+    } else {
+      searchResults = [];
+      for (var comic in comics) {
+        if (matchKeyword(keyword, comic) ||
+            matchKeywordT(keyword, comic) ||
+            matchKeywordS(keyword, comic)) {
+          searchResults.add(comic);
         }
       }
-    });
+    }
+  }
+
+  void updateSearchResult() {
+    setState(_syncSearchResults);
+  }
+
+  void _loadComicsAsync(Future<List<FavoriteItem>> Function() loader) {
+    isLoading = true;
+    _pendingUpdate = false;
+    loader()
+        .minTime(const Duration(milliseconds: 200))
+        .then((value) {
+          if (!mounted) return;
+          comics = value;
+          _syncSearchResults();
+        })
+        .catchError((Object error, StackTrace stack) {
+          Log.error('LocalFavorites', error, stack);
+        })
+        .whenComplete(() {
+          isLoading = false;
+          if (!mounted) return;
+          final shouldRefresh = _pendingUpdate;
+          _pendingUpdate = false;
+          if (shouldRefresh) {
+            updateComics();
+          } else {
+            setState(() {});
+          }
+        });
   }
 
   void updateComics() {
-    if (isLoading) return;
+    if (isLoading) {
+      _pendingUpdate = true;
+      return;
+    }
     if (isAllFolder) {
       var totalComics = manager.totalComics;
       if (totalComics < _asyncDataFetchLimit) {
         comics = manager.getAllComics();
       } else {
-        isLoading = true;
-        manager
-            .getAllComicsAsync()
-            .minTime(const Duration(milliseconds: 200))
-            .then((value) {
-          if (mounted) {
-            setState(() {
-              isLoading = false;
-              comics = value;
-              if (searchMode && keyword.trim().isEmpty) {
-                searchResults = value;
-              }
-            });
-          }
-        });
+        _loadComicsAsync(() => manager.getAllComicsAsync());
+        setState(() {});
+        return;
       }
     } else {
       var folderComics = manager.folderComics(widget.folder);
       if (folderComics < _asyncDataFetchLimit) {
         comics = manager.getFolderComics(widget.folder);
       } else {
-        isLoading = true;
-        manager
-            .getFolderComicsAsync(widget.folder)
-            .minTime(const Duration(milliseconds: 200))
-            .then((value) {
-          if (mounted) {
-            setState(() {
-              isLoading = false;
-              comics = value;
-            });
-          }
-        });
+        _loadComicsAsync(() => manager.getFolderComicsAsync(widget.folder));
+        setState(() {});
+        return;
       }
     }
-    if (searchMode && keyword.trim().isEmpty) {
-      searchResults = comics;
-    }
+    _syncSearchResults();
     setState(() {});
   }
 
@@ -257,6 +267,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
 
   @override
   Widget build(BuildContext context) {
+    final displayedComics = searchMode ? searchResults : filterComics(comics);
     var title = favPage.folder ?? "Unselected".tl;
     if (title == _localAllFolderLabel) {
       title = "All".tl;
@@ -454,9 +465,10 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                       text: "Update Comics Info".tl,
                       onClick: () {
                         updateComicsInfo(widget.folder).then((newComics) {
-                          if (mounted) {
+                          if (mounted && newComics != null) {
                             setState(() {
                               comics = newComics;
+                              _syncSearchResults();
                             });
                           }
                         });
@@ -637,7 +649,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
           )
         else
           SliverGridComics(
-            comics: searchMode ? searchResults : filterComics(comics),
+            comics: displayedComics,
             selections: selectedComics,
             menuBuilder: (c) {
               return [
@@ -667,7 +679,8 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                       } else {
                         selectedComics[c] = true;
                       }
-                      lastSelectedIndex = comics.indexOf(c);
+                      final idx = displayedComics.indexOf(c);
+                      lastSelectedIndex = idx >= 0 ? idx : null;
                     });
                   },
                 ),
@@ -705,7 +718,8 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                   } else {
                     selectedComics[c] = true;
                   }
-                  lastSelectedIndex = comics.indexOf(c);
+                  final idx = displayedComics.indexOf(c);
+                  lastSelectedIndex = idx >= 0 ? idx : null;
                 });
               } else if (appdata.settings["onClickFavorite"] == "viewDetail") {
                 App.mainNavigatorKey?.currentContext?.to(
@@ -725,16 +739,20 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
             },
             onLongPressed: (c, heroID) {
               setState(() {
+                final currentIndex = displayedComics.indexOf(c as FavoriteItem);
                 if (!multiSelectMode) {
                   multiSelectMode = true;
-                  if (!selectedComics.containsKey(c as FavoriteItem)) {
+                  if (!selectedComics.containsKey(c)) {
                     selectedComics[c] = true;
                   }
-                  lastSelectedIndex = comics.indexOf(c);
+                  lastSelectedIndex = currentIndex >= 0 ? currentIndex : null;
                 } else {
-                  if (lastSelectedIndex != null) {
+                  if (lastSelectedIndex != null &&
+                      currentIndex >= 0 &&
+                      lastSelectedIndex! >= 0 &&
+                      lastSelectedIndex! < displayedComics.length) {
                     int start = lastSelectedIndex!;
-                    int end = comics.indexOf(c as FavoriteItem);
+                    int end = currentIndex;
                     if (start > end) {
                       int temp = start;
                       start = end;
@@ -744,7 +762,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                     for (int i = start; i <= end; i++) {
                       if (i == lastSelectedIndex) continue;
 
-                      var comic = comics[i];
+                      var comic = displayedComics[i];
                       if (selectedComics.containsKey(comic)) {
                         selectedComics.remove(comic);
                       } else {
@@ -752,7 +770,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                       }
                     }
                   }
-                  lastSelectedIndex = comics.indexOf(c as FavoriteItem);
+                  lastSelectedIndex = currentIndex >= 0 ? currentIndex : null;
                 }
                 _checkExitSelectMode();
               });
@@ -923,6 +941,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
     setState(() {
       selectedComics.clear();
       multiSelectMode = false;
+      lastSelectedIndex = null;
     });
   }
 
@@ -974,7 +993,12 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
     if (changed) {
       // Delay to ensure navigation is completed
       Future.delayed(const Duration(milliseconds: 200), () {
-        LocalFavoritesManager().reorder(comics, widget.name);
+        if (!LocalFavoritesManager().existsFolder(widget.name)) return;
+        try {
+          LocalFavoritesManager().reorder(comics, widget.name);
+        } catch (error, stack) {
+          Log.error('Reorder', error, stack);
+        }
       });
     }
     super.dispose();

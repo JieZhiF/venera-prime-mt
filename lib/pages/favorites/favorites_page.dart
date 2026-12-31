@@ -135,9 +135,10 @@ class _FavoritesPageState extends State<FavoritesPage> {
       folder = widget.initialLocalFolder;
       isNetwork = false;
     }
-    if (folder != null
-        && !isNetwork
-        && !LocalFavoritesManager().existsFolder(folder!)) {
+    if (folder != null &&
+        !isNetwork &&
+        folder != _localAllFolderLabel &&
+        !LocalFavoritesManager().existsFolder(folder!)) {
       folder = null;
     }
     ComicSourceManager().addListener(_onComicSourcesChanged);
@@ -261,9 +262,23 @@ class _FavoritesPageState extends State<FavoritesPage> {
             withAppbar: false,
           );
         }
-        folder = null;
-        isNetwork = false;
-        return buildBody();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (isNetwork &&
+              folder != null &&
+              getFavoriteDataOrNull(folder!) == null &&
+              !ComicSourceManager().isInitializing &&
+              !ComicSourceManager().hasInitializationError) {
+            setState(() {
+              folder = null;
+              isNetwork = false;
+            });
+          }
+        });
+        return _FavoritesOverview(
+          onShowFolders: showFolderSelector,
+          onOpenLocalSearch: searchLocalFavorites,
+        );
       } else {
         return NetworkFavoritePage(favoriteData,
             key: PageStorageKey("network_$folder"));

@@ -165,7 +165,7 @@ class _ReadLaterPageState extends State<ReadLaterPage> {
                             builder: (context) =>
                                 _SearchDialog(initial: keyword),
                           );
-                          if (value != null) {
+                          if (value != null && mounted) {
                             setState(() {
                               keyword = value;
                               comics = ReadLaterManager().getAll(

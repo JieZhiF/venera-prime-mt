@@ -14,26 +14,100 @@ void cliPrint(Map<String, dynamic> data) {
   print('[CLI PRINT] ${jsonEncode(data)}');
 }
 
+@visibleForTesting
+String? resolveHeadlessHome(Map<String, String> environment) {
+  final home = environment['HOME'];
+  if (home == null || home.isEmpty) {
+    return null;
+  }
+  return home;
+}
+
+@visibleForTesting
+({String id, String type})? parseUpdateComicTarget(List<String> args) {
+  final updateIndex = args.indexOf('--update-comic-by-id-type');
+  if (updateIndex == -1) {
+    return null;
+  }
+  if (updateIndex + 2 >= args.length) {
+    throw const FormatException(
+      'Missing arguments for --update-comic-by-id-type. Expected <id> <type>.',
+    );
+  }
+  final id = args[updateIndex + 1];
+  final type = args[updateIndex + 2];
+  if (id.isEmpty || type.isEmpty) {
+    throw const FormatException(
+      'Invalid arguments for --update-comic-by-id-type. <id> and <type> must be non-empty.',
+    );
+  }
+  return (id: id, type: type);
+}
+
+@visibleForTesting
+FavoriteItemWithUpdateInfo? findComicForHeadlessUpdate(
+  Iterable<FavoriteItemWithUpdateInfo> comics,
+  String id,
+  String type,
+) {
+  for (final comic in comics) {
+    if (comic.id == id && comic.type.sourceKey == type) {
+      return comic;
+    }
+  }
+  return null;
+}
+
+@visibleForTesting
+String? formatHeadlessInitFailure(InitializationFailure? failure) {
+  if (failure == null) {
+    return null;
+  }
+  return 'Initialization failed at ${failure.stage}: ${failure.error}';
+}
+
 Future<void> runHeadlessMode(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   if (args.contains('--ignore-disheadless-log')) {
     Log.isMuted = true;
   }
-  if(Platform.isLinux || Platform.isMacOS){
-    Directory.current = Platform.environment['HOME']!;
+  if (Platform.isLinux || Platform.isMacOS) {
+    final home = resolveHeadlessHome(Platform.environment);
+    if (home != null) {
+      Directory.current = home;
+    }
   }
   // The first arg is '--headless', so we look at the next ones.
-  var commandIndex = args.indexOf('--headless') + 1;
-  if (commandIndex >= args.length) {
+  final headlessIndex = args.indexOf('--headless');
+  final commandIndex = headlessIndex + 1;
+  if (headlessIndex == -1 || commandIndex >= args.length) {
     cliPrint({'status': 'error', 'message': 'No command provided for headless mode.'});
     exit(1);
   }
 
   // Need to initialize the app for some features to work
-  await init(waitForFirstFrame: false);
+  final initError = formatHeadlessInitFailure(
+    await init(waitForFirstFrame: false),
+  );
+  if (initError != null) {
+    cliPrint({'status': 'error', 'message': initError});
+    exit(1);
+  }
 
   var command = args[commandIndex];
   var subCommand = (commandIndex + 1 < args.length) ? args[commandIndex + 1] : null;
+
+  if (command == 'updatescript' || command == 'updatesubscribe') {
+    try {
+      await ensureComicSourcesInitialized();
+    } catch (e) {
+      cliPrint({
+        'status': 'error',
+        'message': 'Comic source initialization failed: $e',
+      });
+      exit(1);
+    }
+  }
 
   switch (command) {
     case 'webdav':
@@ -130,12 +204,23 @@ Future<void> runHeadlessMode(List<String> args) async {
         exit(1);
       }
 
-      var updateIndex = args.indexOf('--update-comic-by-id-type');
-      if (updateIndex != -1) {
-        var id = args[updateIndex + 1];
-        var type = args[updateIndex + 2];
+      final ({String id, String type})? target;
+      try {
+        target = parseUpdateComicTarget(args);
+      } on FormatException catch (e) {
+        cliPrint({'status': 'error', 'message': e.message});
+        exit(1);
+      }
+      if (target != null) {
         var comics = LocalFavoritesManager().getComicsWithUpdatesInfo(folder);
-        var comic = comics.firstWhere((c) => c.id == id && c.type.sourceKey == type);
+        var comic = findComicForHeadlessUpdate(comics, target.id, target.type);
+        if (comic == null) {
+          cliPrint({
+            'status': 'error',
+            'message': 'Comic not found for id=${target.id}, type=${target.type}.',
+          });
+          exit(1);
+        }
         
         var result = await updateComic(comic, folder);
         

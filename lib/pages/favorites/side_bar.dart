@@ -38,7 +38,9 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
   void initState() {
     favPage = widget.favPage ??
         context.findAncestorStateOfType<_FavoritesPageState>()!;
-    favPage.folderList = this;
+    if (!widget.withAppbar) {
+      favPage.folderList = this;
+    }
     folders = LocalFavoritesManager().folderNames;
     findNetworkFolders();
     appdata.settings.addListener(updateFolders);
@@ -49,6 +51,9 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
 
   @override
   void dispose() {
+    if (identical(favPage.folderList, this)) {
+      favPage.folderList = null;
+    }
     appdata.settings.removeListener(updateFolders);
     LocalFavoritesManager().removeListener(updateFolders);
     ComicSourceManager().removeListener(updateFolders);

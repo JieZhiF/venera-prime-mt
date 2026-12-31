@@ -108,6 +108,14 @@ void main() {
           final extracted = Directory('${App.cachePath}/snapshot-$sync');
           await ArchiveSecurity.extract(backup, extracted);
           for (final name in databases.keys) {
+            if (sync && name == 'cookie.db') {
+              expect(
+                File('${extracted.path}/$name').existsSync(),
+                isFalse,
+                reason: 'cookie.db must be excluded from sync exports',
+              );
+              continue;
+            }
             final snapshot = sqlite3.open('${extracted.path}/$name');
             try {
               expect(
@@ -231,29 +239,45 @@ void main() {
           final exported = await exportAppData(sync);
           final extracted = Directory('${cache.path}/export-$sync');
           await ArchiveSecurity.extract(exported, extracted);
-          expect(
-            File(
-              '${extracted.path}/comic_source/fixture.data',
-            ).readAsStringSync(),
-            sourceData.readAsStringSync(),
-          );
+          final exportedSourceData = File(
+            '${extracted.path}/comic_source/fixture.data',
+          ).readAsStringSync();
+          if (sync) {
+            final exportedJson =
+                jsonDecode(exportedSourceData) as Map<String, dynamic>;
+            expect(exportedJson.containsKey('account'), isFalse);
+            expect(exportedJson['nested'], {
+              'Authorization': 'fixture-auth',
+              'refresh_token': 'fixture-refresh',
+            });
+          } else {
+            expect(exportedSourceData, sourceData.readAsStringSync());
+          }
           final settings = jsonDecode(
             File('${extracted.path}/appdata.json').readAsStringSync(),
           )['settings'];
           expect(settings['token'], 'fixture-token');
           expect(settings.containsKey('webdav'), !sync);
-          final exportedCookies = CookieJarSql('${extracted.path}/cookie.db');
-          expect(
-            exportedCookies.loadForRequest(uri).single.value,
-            'fixture-session',
-          );
-          exportedCookies.dispose();
-          final expectedSourceData = sourceData.readAsStringSync();
-          sourceData.writeAsStringSync('{}');
-          cookies.deleteAll();
-          await importAppData(exported);
-          expect(sourceData.readAsStringSync(), expectedSourceData);
-          expect(cookies.loadForRequest(uri).single.value, 'fixture-session');
+          if (sync) {
+            expect(File('${extracted.path}/cookie.db').existsSync(), isFalse);
+            sourceData.writeAsStringSync('{}');
+            await importAppData(exported, sync: true);
+            expect(sourceData.readAsStringSync(), exportedSourceData);
+            expect(cookies.loadForRequest(uri).single.value, 'fixture-session');
+          } else {
+            final exportedCookies = CookieJarSql('${extracted.path}/cookie.db');
+            expect(
+              exportedCookies.loadForRequest(uri).single.value,
+              'fixture-session',
+            );
+            exportedCookies.dispose();
+            final expectedSourceData = sourceData.readAsStringSync();
+            sourceData.writeAsStringSync('{}');
+            cookies.deleteAll();
+            await importAppData(exported);
+            expect(sourceData.readAsStringSync(), expectedSourceData);
+            expect(cookies.loadForRequest(uri).single.value, 'fixture-session');
+          }
           await exported.delete();
         }
 

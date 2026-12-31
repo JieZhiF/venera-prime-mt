@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera/foundation/log.dart';
+import 'package:venera/network/app_dio.dart' show RHttpAdapter;
 
 class CookieJarSql {
   late Database _db;
@@ -304,16 +305,34 @@ class SingleInstanceCookieJar extends CookieJarSql {
 }
 
 class CookieManagerSql extends Interceptor {
+  static const extraOriginalCookieHeader = '_venera_orig_cookie_header';
+
   final CookieJarSql cookieJar;
 
   CookieManagerSql(this.cookieJar);
 
+  static String? _findCookieHeaderKey(Map<String, dynamic> headers) {
+    for (final key in headers.keys) {
+      if (key.toLowerCase() == 'cookie') return key;
+    }
+    return null;
+  }
+
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final existingKey = _findCookieHeaderKey(options.headers);
+    final existingValue = existingKey == null
+        ? null
+        : options.headers[existingKey];
+    options.extra[extraOriginalCookieHeader] = existingValue;
+
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
     if (cookies.isNotEmpty) {
-      if (options.headers["cookie"] != null) {
-        cookies = "${options.headers["cookie"]}; $cookies";
+      if (existingValue != null && existingValue.toString().isNotEmpty) {
+        cookies = "$existingValue; $cookies";
+      }
+      if (existingKey != null && existingKey != 'cookie') {
+        options.headers.remove(existingKey);
       }
       options.headers["cookie"] = cookies;
     }
@@ -322,8 +341,17 @@ class CookieManagerSql extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
+    final redirectSetCookies =
+        response.extra[RHttpAdapter.extraRedirectSetCookies];
+    if (redirectSetCookies is Iterable) {
+      for (final entry in redirectSetCookies) {
+        if (entry is MapEntry<Uri, List<String>>) {
+          cookieJar.saveFromResponseCookieHeader(entry.key, entry.value);
+        }
+      }
+    }
     cookieJar.saveFromResponseCookieHeader(
-      response.requestOptions.uri,
+      response.realUri,
       response.headers["set-cookie"] ?? [],
     );
     handler.next(response);

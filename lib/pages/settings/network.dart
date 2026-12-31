@@ -253,6 +253,12 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
   String username = '';
   String password = '';
 
+  late final TextEditingController _hostController;
+  late final TextEditingController _portController;
+  late final TextEditingController _usernameController;
+  late final TextEditingController _passwordController;
+  bool _obscurePassword = true;
+
   // USERNAME:PASSWORD@HOST:PORT
   String toProxyStr() {
     if (type == 'direct') {
@@ -309,7 +315,20 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
   void initState() {
     var proxy = appdata.settings['proxy'];
     parseProxyString(proxy);
+    _hostController = TextEditingController(text: host);
+    _portController = TextEditingController(text: port);
+    _usernameController = TextEditingController(text: username);
+    _passwordController = TextEditingController(text: password);
     super.initState();
+  }
+
+  @override
+  void dispose() {
+    _hostController.dispose();
+    _portController.dispose();
+    _usernameController.dispose();
+    _passwordController.dispose();
+    super.dispose();
   }
 
   @override
@@ -362,7 +381,7 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
               border: const OutlineInputBorder(),
               labelText: "Host".tl,
             ),
-            controller: TextEditingController(text: host),
+            controller: _hostController,
             onChanged: (v) {
               host = v;
             },
@@ -379,7 +398,7 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
               border: const OutlineInputBorder(),
               labelText: "Port".tl,
             ),
-            controller: TextEditingController(text: port),
+            controller: _portController,
             onChanged: (v) {
               port = v;
             },
@@ -399,7 +418,7 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
               border: const OutlineInputBorder(),
               labelText: "Username".tl,
             ),
-            controller: TextEditingController(text: username),
+            controller: _usernameController,
             onChanged: (v) {
               username = v;
             },
@@ -412,11 +431,22 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
           ),
           const SizedBox(height: 8),
           TextFormField(
+            obscureText: _obscurePassword,
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               labelText: "Password".tl,
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscurePassword ? Icons.visibility_off : Icons.visibility,
+                ),
+                onPressed: () {
+                  setState(() {
+                    _obscurePassword = !_obscurePassword;
+                  });
+                },
+              ),
             ),
-            controller: TextEditingController(text: password),
+            controller: _passwordController,
             onChanged: (v) {
               password = v;
             },

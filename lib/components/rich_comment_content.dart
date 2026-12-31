@@ -33,7 +33,11 @@ class _Tag {
 
   const _Tag(this.name, this.attributes);
 
-  TextSpan merge(TextSpan s, BuildContext context) {
+  TextSpan merge(
+    TextSpan s,
+    BuildContext context, {
+    List<TapGestureRecognizer>? recognizers,
+  }) {
     var style = s.style ?? ts;
     style = switch (name) {
       'b' => style.bold,
@@ -92,10 +96,12 @@ class _Tag {
     if (name == 'a') {
       var link = attributes['href'];
       if (link != null && link.isURL) {
-        recognizer = TapGestureRecognizer()
+        final tapRecognizer = TapGestureRecognizer()
           ..onTap = () {
             handleLink(link);
           };
+        recognizers?.add(tapRecognizer);
+        recognizer = tapRecognizer;
       }
     }
     return TextSpan(text: s.text, style: style, recognizer: recognizer);
@@ -137,7 +143,15 @@ class RichCommentContent extends StatefulWidget {
 class _RichCommentContentState extends State<RichCommentContent> {
   var textSpan = <InlineSpan>[];
   var images = <_CommentImage>[];
+  final _recognizers = <TapGestureRecognizer>[];
   bool isRendered = false;
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+  }
 
   @override
   void didChangeDependencies() {
@@ -148,11 +162,29 @@ class _RichCommentContentState extends State<RichCommentContent> {
     super.didChangeDependencies();
   }
 
+  @override
+  void didUpdateWidget(covariant RichCommentContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      render();
+      isRendered = true;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
   bool isValidUrlChar(String char) {
     return RegExp(r'[a-zA-Z0-9%:/.@\-_?&=#*!+;]').hasMatch(char);
   }
 
   void render() {
+    _disposeRecognizers();
+    textSpan.clear();
+    images.clear();
     var s = Queue<_Tag>();
 
     int i = 0;
@@ -165,7 +197,7 @@ class _RichCommentContentState extends State<RichCommentContent> {
       if (buffer.isEmpty) return;
       var span = TextSpan(text: buffer.toString());
       for (var tag in s) {
-        span = tag.merge(span, context);
+        span = tag.merge(span, context, recognizers: _recognizers);
       }
       textSpan.add(span);
       buffer.clear();
@@ -180,6 +212,11 @@ class _RichCommentContentState extends State<RichCommentContent> {
             var tagContent = text.substring(i + 1, j);
             var splits = tagContent.split(' ');
             splits.removeWhere((element) => element.isEmpty);
+            if (splits.isEmpty) {
+              buffer.write(text[i]);
+              i++;
+              continue;
+            }
             var tagName = splits[0];
             var attributes = <String, String>{};
             for (var k = 1; k < splits.length; k++) {
@@ -230,6 +267,11 @@ class _RichCommentContentState extends State<RichCommentContent> {
             var tagContent = text.substring(i + 2, j);
             var splits = tagContent.split(' ');
             splits.removeWhere((element) => element.isEmpty);
+            if (splits.isEmpty) {
+              buffer.write(text[i]);
+              i++;
+              continue;
+            }
             var tagName = splits[0];
             if (s.isNotEmpty && s.last.name == tagName) {
               writeBuffer();
@@ -257,14 +299,16 @@ class _RichCommentContentState extends State<RichCommentContent> {
         var url = text.substring(i, j);
         if (url.isURL) {
           writeBuffer();
+          final recognizer = TapGestureRecognizer()
+            ..onTap = () {
+              _Tag.handleLink(url);
+            };
+          _recognizers.add(recognizer);
           textSpan.add(
             TextSpan(
               text: url,
               style: ts.withColor(context.colorScheme.primary),
-              recognizer: TapGestureRecognizer()
-                ..onTap = () {
-                  _Tag.handleLink(url);
-                },
+              recognizer: recognizer,
             ),
           );
           i = j;

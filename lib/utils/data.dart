@@ -31,9 +31,45 @@ String _safeImportedTable(String name) {
   return '"${name.replaceAll('"', '""')}"';
 }
 
+List<String> parsePicaTags(Object? rawTags) {
+  if (rawTags is! String || rawTags.isEmpty) {
+    return <String>[];
+  }
+  return rawTags.split(',').where((e) => e.isNotEmpty).toList();
+}
+
+({String sourceKey, String id})? parsePicaImageFavoriteId(Object? rawId) {
+  if (rawId is! String) {
+    return null;
+  }
+  final separator = rawId.indexOf('-');
+  if (separator <= 0 || separator >= rawId.length - 1) {
+    return null;
+  }
+  return (
+    sourceKey: rawId.substring(0, separator),
+    id: rawId.substring(separator + 1),
+  );
+}
+
+/// Returns a copy of a comic source `.data` map without credential keys
+/// (delegates to `ComicSource.stripCredentialsFromSourceDataJson`).
+String stripCredentialsFromSourceDataJson(String raw) =>
+    ComicSource.stripCredentialsFromSourceDataJson(raw);
+
+/// Checks whether a backup entry name refers to `cookie.db` or its sidecars.
+bool isCookieDatabaseFileName(String name) {
+  final base = p.basename(name).toLowerCase();
+  return base == 'cookie.db' ||
+      base == 'cookie.db-wal' ||
+      base == 'cookie.db-shm' ||
+      base == 'cookie.db-journal';
+}
+
 Future<File> exportAppData([
   bool sync = true,
   bool includeDownloads = false,
+  int? dataVersionOverride,
 ]) => TempCleanup.runWithActiveTask(TempTaskKind.dataOp, () async {
   // Manual backups include migration settings; sync keeps device-local fields.
   await appdata.saveData(false);
@@ -98,11 +134,15 @@ Future<File> exportAppData([
         void addSourceFile(String name, String path) {
           final bytes = readStableFile(path);
           try {
-            final decoded = jsonDecode(utf8.decode(bytes));
+            final raw = utf8.decode(bytes);
+            final decoded = jsonDecode(raw);
             if (decoded is! Map) {
               throw const FormatException('Expected an object');
             }
-            zipFile.addFileFromBytes(name, bytes);
+            final outBytes = sync
+                ? utf8.encode(ComicSource.stripCredentialsFromSourceDataJson(raw))
+                : bytes;
+            zipFile.addFileFromBytes(name, outBytes);
           } catch (error) {
             throw const FormatException('Source data is not valid JSON');
           }
@@ -117,8 +157,12 @@ Future<File> exportAppData([
           dataPath,
           sync ? "syncdata.json" : "appdata.json",
         );
-        final cookiePath = FilePath.join(dataPath, 'cookie.db');
-        addDatabaseSnapshot('cookie.db', cookiePath, optional: true);
+        // Sync archives exclude cookie.db (and its WAL/SHM/journal sidecars)
+        // by default; manual local backups retain it for full offline restore.
+        if (!sync) {
+          final cookiePath = FilePath.join(dataPath, 'cookie.db');
+          addDatabaseSnapshot('cookie.db', cookiePath, optional: true);
+        }
         addDatabaseSnapshot("history.db", historyFile);
         addDatabaseSnapshot("local_favorite.db", localFavoriteFile);
         addDatabaseSnapshot("read_later.db", readLaterFile, optional: true);
@@ -127,7 +171,22 @@ Future<File> exportAppData([
           statisticsFile,
           optional: true,
         );
-        addStableFile("appdata.json", appdataFile);
+        if (sync && dataVersionOverride != null) {
+          final bytes = readStableFile(appdataFile);
+          final decoded = jsonDecode(utf8.decode(bytes));
+          if (decoded is Map && decoded['settings'] is Map) {
+            (decoded['settings'] as Map)['dataVersion'] = dataVersionOverride;
+            zipFile.addFileFromBytes(
+              'appdata.json',
+              utf8.encode(jsonEncode(decoded)),
+            );
+            manifestFiles.add('appdata.json');
+          } else {
+            addStableFile("appdata.json", appdataFile);
+          }
+        } else {
+          addStableFile("appdata.json", appdataFile);
+        }
         final sourceDirectory = Directory(
           FilePath.join(dataPath, "comic_source"),
         );
@@ -135,7 +194,9 @@ Future<File> exportAppData([
           for (var file in sourceDirectory.listSync()) {
             if (file is File) {
               final name = file.name;
-              if (name.endsWith('.tmp') || name.endsWith('.bak')) {
+              if (name.endsWith('.tmp') ||
+                  name.endsWith('.bak') ||
+                  (sync && isCookieDatabaseFileName(name))) {
                 continue;
               }
               if (name.endsWith('.data')) {
@@ -543,7 +604,7 @@ Future<void> importPicaData(File file) =>
                   6 => 'nhentai'.hashCode,
                   _ => comic['type'],
                 }),
-                tags: comic['tags'].split(','),
+                tags: parsePicaTags(comic['tags']),
               ),
             );
           }
@@ -585,7 +646,11 @@ Future<void> importPicaData(File file) =>
         List<ImageFavoritesComic> imageFavoritesComicList =
             ImageFavoriteManager().comics;
         for (var comic in db.select("SELECT * FROM image_favorites;")) {
-          String sourceKey = comic["id"].split("-")[0];
+          final parsedId = parsePicaImageFavoriteId(comic["id"]);
+          if (parsedId == null) {
+            continue;
+          }
+          String sourceKey = parsedId.sourceKey;
           // 换名字了, 绅士漫画
           if (sourceKey.toLowerCase() == "htmanga") {
             sourceKey = "wnacg";
@@ -593,7 +658,7 @@ Future<void> importPicaData(File file) =>
           if (ComicSource.find(sourceKey) == null) {
             continue;
           }
-          String id = comic["id"].split("-")[1];
+          String id = parsedId.id;
           int page = comic["page"];
           // 章节和page是从1开始的, pica 可能有从 0 开始的, 得转一下
           int ep = comic["ep"] == 0 ? 1 : comic["ep"];

@@ -21,7 +21,7 @@ abstract mixin class _ComicPageActions {
     update();
     var res = await comicSource.likeOrUnlikeComic!(comic.id, isLiked);
     if (res.error) {
-      App.rootContext.showMessage(message: res.errorMessage!);
+      App.rootContext.showMessage(message: res.errorMessage ?? 'Error'.tl);
     } else {
       isLiked = !isLiked;
     }
@@ -313,11 +313,12 @@ abstract mixin class _ComicPageActions {
                             comicSource.archiveDownloader!
                                 .getArchives(comic.id)
                                 .then((value) {
+                                  if (!context.mounted) return;
                                   if (value.success) {
                                     archives = value.data;
                                   } else {
                                     App.rootContext.showMessage(
-                                      message: value.errorMessage!,
+                                      message: value.errorMessage ?? 'Error'.tl,
                                     );
                                   }
                                   setState(() {
@@ -350,17 +351,25 @@ abstract mixin class _ComicPageActions {
                         context.pop();
                         return;
                       }
+                      if (archives == null ||
+                          selected < 0 ||
+                          selected >= archives!.length) {
+                        return;
+                      }
                       setState(() {
                         isGettingLink = true;
                       });
                       var res = await comicSource.archiveDownloader!
                           .getDownloadUrl(comic.id, archives![selected].id);
+                      if (!context.mounted) return;
                       if (res.error) {
-                        App.rootContext.showMessage(message: res.errorMessage!);
+                        App.rootContext.showMessage(
+                          message: res.errorMessage ?? 'Error'.tl,
+                        );
                         setState(() {
                           isGettingLink = false;
                         });
-                      } else if (context.mounted) {
+                      } else {
                         if (res.data.isNotEmpty) {
                           LocalManager().addTask(
                             ArchiveDownloadTask(res.data, comic),
@@ -563,14 +572,17 @@ abstract mixin class _ComicPageActions {
                           });
                           comicSource.starRatingFunc!(comic.id, rating.round())
                               .then((value) {
+                                if (!context.mounted) return;
                                 if (value.success) {
                                   App.rootContext.showMessage(
                                     message: "Success".tl,
                                   );
-                                  Navigator.of(dialogContext).pop();
+                                  if (dialogContext.mounted) {
+                                    Navigator.of(dialogContext).pop();
+                                  }
                                 } else {
                                   App.rootContext.showMessage(
-                                    message: value.errorMessage!,
+                                    message: value.errorMessage ?? 'Error'.tl,
                                   );
                                   setState(() {
                                     isLoading = false;

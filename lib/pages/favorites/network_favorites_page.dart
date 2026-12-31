@@ -7,7 +7,8 @@ Future<bool> _deleteComic(
   String? favId,
 ) async {
   var source = ComicSource.find(sourceKey);
-  if (source == null) {
+  final addOrDelFavorite = source?.favoriteData?.addOrDelFavorite;
+  if (source == null || addOrDelFavorite == null) {
     return false;
   }
 
@@ -29,12 +30,13 @@ Future<bool> _deleteComic(
                 setState(() {
                   loading = true;
                 });
-                var res = await source.favoriteData!.addOrDelFavorite!(
+                var res = await addOrDelFavorite(
                   cid,
                   fid ?? '',
                   false,
                   favId,
                 );
+                if (!context.mounted) return;
                 if (res.success) {
                   // Invalidate network cache so next loads fetch fresh data
                   NetworkCacheManager().clear();
@@ -45,7 +47,9 @@ Future<bool> _deleteComic(
                   setState(() {
                     loading = false;
                   });
-                  context.showMessage(message: res.errorMessage!);
+                  context.showMessage(
+                    message: res.errorMessage ?? 'Error'.tl,
+                  );
                 }
               },
               child: Text("Confirm".tl),
@@ -113,7 +117,7 @@ class _NormalFavoritePageState extends State<_NormalFavoritePage> {
               onPressed: () {
                 // Force refresh bypassing cache
                 NetworkCacheManager().clear();
-                comicListKey.currentState!.refresh();
+                comicListKey.currentState?.refresh();
               },
             ),
           ),
@@ -155,7 +159,7 @@ class _NormalFavoritePageState extends State<_NormalFavoritePage> {
                 comic.favoriteId,
               );
               if (res) {
-                comicListKey.currentState!.remove(comic);
+                comicListKey.currentState?.remove(comic);
               }
             },
           ),
@@ -183,22 +187,69 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
 
   Map<String, String>? folders;
 
-  void showFolders() {
-    context
-        .findAncestorStateOfType<_FavoritesPageState>()!
-        .showFolderSelector();
+  int _loadGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    loadPage();
   }
 
-  void loadPage() async {
-    var res = await widget.data.loadFolders!();
-    _loading = false;
-    if (res.error) {
+  @override
+  void didUpdateWidget(covariant _MultiFolderFavoritesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.data.key != widget.data.key) {
+      _reload();
+    }
+  }
+
+  void _reload() {
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      folders = null;
+    });
+    loadPage();
+  }
+
+  void showFolders() {
+    context
+        .findAncestorStateOfType<_FavoritesPageState>()
+        ?.showFolderSelector();
+  }
+
+  Future<void> loadPage() async {
+    final loadFolders = widget.data.loadFolders;
+    if (loadFolders == null) {
+      if (!mounted) return;
       setState(() {
-        _errorMessage = res.errorMessage;
+        _loading = false;
+        _errorMessage = 'Unsupported source'.tl;
       });
-    } else {
+      return;
+    }
+    final generation = ++_loadGeneration;
+    try {
+      var res = await loadFolders();
+      if (!mounted || generation != _loadGeneration) return;
+      if (res.error) {
+        setState(() {
+          _loading = false;
+          _errorMessage = res.errorMessage ?? 'Error'.tl;
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _errorMessage = null;
+          folders = res.data;
+        });
+      }
+    } catch (e, s) {
+      Log.error('NetworkFavorites', e, s);
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        folders = res.data;
+        _loading = false;
+        _errorMessage = formatUserError(e);
       });
     }
   }
@@ -232,7 +283,6 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
     );
 
     if (_loading) {
-      loadPage();
       return Column(
         children: [
           appBar,
@@ -251,20 +301,16 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
             child: NetworkError(
               message: _errorMessage!,
               withAppbar: false,
-              retry: () {
-                setState(() {
-                  _loading = true;
-                  _errorMessage = null;
-                });
-              },
+              retry: _reload,
             ),
           )
         ],
       );
     } else {
-      var length = folders!.length;
+      final loadedFolders = folders ?? const <String, String>{};
+      var length = loadedFolders.length;
       if (widget.data.allFavoritesId != null) length++;
-      final keys = folders!.keys.toList();
+      final keys = loadedFolders.keys.toList();
 
       return SmoothCustomScrollView(
         slivers: [
@@ -280,27 +326,25 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                           openFolder(widget.data.allFavoritesId!, "All".tl));
                 } else {
                   i--;
+                  final title = loadedFolders[keys[i]] ?? keys[i];
                   return _FolderTile(
-                    name: folders![keys[i]]!,
-                    onTap: () => openFolder(keys[i], folders![keys[i]]!),
+                    name: title,
+                    onTap: () => openFolder(keys[i], title),
                     deleteFolder: widget.data.deleteFolder == null
                         ? null
                         : () => widget.data.deleteFolder!(keys[i]),
-                    updateState: () => setState(() {
-                      _loading = true;
-                    }),
+                    updateState: _reload,
                   );
                 }
               } else {
+                final title = loadedFolders[keys[i]] ?? keys[i];
                 return _FolderTile(
-                  name: folders![keys[i]]!,
-                  onTap: () => openFolder(keys[i], folders![keys[i]]!),
+                  name: title,
+                  onTap: () => openFolder(keys[i], title),
                   deleteFolder: widget.data.deleteFolder == null
                       ? null
                       : () => widget.data.deleteFolder!(keys[i]),
-                  updateState: () => setState(() {
-                    _loading = true;
-                  }),
+                  updateState: _reload,
                 );
               }
             }),
@@ -330,9 +374,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                         builder: (context) {
                           return _CreateFolderDialog(
                             widget.data,
-                            () => setState(() {
-                              _loading = true;
-                            }),
+                            _reload,
                           );
                         },
                       );
@@ -421,6 +463,7 @@ class _FolderTile extends StatelessWidget {
                     loading = true;
                   });
                   var res = await deleteFolder!();
+                  if (!context.mounted) return;
                   if (res.success) {
                     context.showMessage(message: "Deleted".tl);
                     context.pop();
@@ -429,7 +472,9 @@ class _FolderTile extends StatelessWidget {
                     setState(() {
                       loading = false;
                     });
-                    context.showMessage(message: res.errorMessage!);
+                    context.showMessage(
+                      message: res.errorMessage ?? 'Error'.tl,
+                    );
                   }
                 },
                 child: Text("Confirm".tl),
@@ -458,6 +503,12 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
   bool loading = false;
 
   @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ContentDialog(
       title: "Create a folder".tl,
@@ -481,13 +532,17 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
       actions: [
         Button.filled(
           isLoading: loading,
-          onPressed: () {
+          onPressed: () async {
+            final addFolder = widget.data.addFolder;
+            if (addFolder == null) return;
             setState(() {
               loading = true;
             });
-            widget.data.addFolder!(controller.text).then((b) {
+            try {
+              final b = await addFolder(controller.text);
+              if (!mounted) return;
               if (b.error) {
-                context.showMessage(message: b.errorMessage!);
+                context.showMessage(message: b.errorMessage ?? 'Error'.tl);
                 setState(() {
                   loading = false;
                 });
@@ -496,7 +551,14 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
                 context.showMessage(message: "Created successfully".tl);
                 widget.updateState();
               }
-            });
+            } catch (e, s) {
+              Log.error('NetworkFavorites', e, s);
+              if (!mounted) return;
+              context.showMessage(message: formatUserError(e));
+              setState(() {
+                loading = false;
+              });
+            }
           },
           child: Text("Submit".tl),
         )
@@ -556,7 +618,7 @@ class _FavoriteFolder extends StatelessWidget {
                 comic.favoriteId,
               );
               if (res) {
-                comicListKey.currentState!.remove(comic);
+                comicListKey.currentState?.remove(comic);
               }
             },
           ),

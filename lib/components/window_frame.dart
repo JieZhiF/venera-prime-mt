@@ -191,6 +191,7 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
   void initState() {
     windowManager.addListener(this);
     windowManager.isMaximized().then((value) {
+      if (!mounted) return;
       if (value) {
         setState(() {
           isMaximized = true;
@@ -208,6 +209,7 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
 
   @override
   void onWindowMaximize() {
+    if (!mounted) return;
     setState(() {
       isMaximized = true;
     });
@@ -216,6 +218,7 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
 
   @override
   void onWindowUnmaximize() {
+    if (!mounted) return;
     setState(() {
       isMaximized = false;
     });

@@ -31,6 +31,7 @@ class SliverGridViewWithFixedItemHeight extends StatelessWidget {
     if (width % maxCrossAxisExtent != 0) {
       crossItems += 1;
     }
+    crossItems = math.max(1, crossItems);
     final itemWidth = width / crossItems;
     return itemWidth / itemHeight;
   }
@@ -53,6 +54,7 @@ class SliverGridDelegateWithFixedHeight extends SliverGridDelegate {
     if (width % maxCrossAxisExtent != 0) {
       crossItems += 1;
     }
+    crossItems = math.max(1, crossItems);
     return SliverGridRegularTileLayout(
         crossAxisCount: crossItems,
         mainAxisStride: itemHeight,

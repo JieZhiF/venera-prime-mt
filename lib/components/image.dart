@@ -176,6 +176,7 @@ class _AnimatedImageState extends State<AnimatedImage>
         onError: (Object error, StackTrace? stackTrace) {
           // 图片加错错误回调
           widget.onError?.call(error, stackTrace);
+          if (!mounted) return;
           setState(() {
             _lastException = error;
           });
@@ -186,6 +187,10 @@ class _AnimatedImageState extends State<AnimatedImage>
   }
 
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
+    if (!mounted) {
+      imageInfo.dispose();
+      return;
+    }
     setState(() {
       _replaceImage(info: imageInfo);
       _loadingProgress = null;
@@ -299,7 +304,7 @@ class _AnimatedImageState extends State<AnimatedImage>
           color: widget.color,
           opacity: widget.opacity,
           colorBlendMode: widget.colorBlendMode,
-          fit: BoxFit.cover,
+          fit: widget.fit ?? BoxFit.cover,
           alignment: widget.alignment,
           repeat: widget.repeat,
           centerSlice: widget.centerSlice,

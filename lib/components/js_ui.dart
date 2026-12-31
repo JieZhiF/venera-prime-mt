@@ -60,29 +60,36 @@ mixin class JsUiApi {
 
   Future<void> _showDialog(Map<String, dynamic> message) {
     BuildContext? dialogContext;
-    var title = message['title'];
-    var content = message['content'];
+    var title = message['title']?.toString() ?? '';
+    var content = message['content']?.toString() ?? '';
     var actions = <Widget>[];
-    for (var action in message['actions']) {
-      if (action['callback'] is! JSInvokable) {
-        continue;
+    final rawActions = message['actions'];
+    if (rawActions is List) {
+      for (var action in rawActions) {
+        if (action is! Map || action['callback'] is! JSInvokable) {
+          continue;
+        }
+        var callback = action['callback'] as JSInvokable;
+        var text = (action['text'] ?? '').toString();
+        var style = (action['style'] ?? 'text').toString();
+        actions.add(_JSCallbackButton(
+          text: text,
+          callback: JSAutoFreeFunction(callback),
+          style: style,
+          onCallbackFinished: () {
+            if (dialogContext != null && dialogContext!.mounted) {
+              dialogContext!.pop();
+            }
+          },
+        ));
       }
-      var callback = action['callback'] as JSInvokable;
-      var text = action['text'].toString();
-      var style = (action['style'] ?? 'text').toString();
-      actions.add(_JSCallbackButton(
-        text: text,
-        callback: JSAutoFreeFunction(callback),
-        style: style,
-        onCallbackFinished: () {
-          dialogContext?.pop();
-        },
-      ));
     }
     if (actions.isEmpty) {
       actions.add(TextButton(
         onPressed: () {
-          dialogContext?.pop();
+          if (dialogContext != null && dialogContext!.mounted) {
+            dialogContext!.pop();
+          }
         },
         child: Text('OK'),
       ));
@@ -212,13 +219,20 @@ class _JSCallbackButtonState extends State<_JSCallbackButton> {
     }
     var res = widget.callback.call([]);
     if (res is Future) {
+      if (!mounted) return;
       setState(() {
         isLoading = true;
       });
-      await res;
-      setState(() {
-        isLoading = false;
-      });
+      try {
+        await res;
+      } finally {
+        if (mounted) {
+          setState(() {
+            isLoading = false;
+          });
+        }
+      }
+      if (!mounted) return;
     }
     widget.onCallbackFinished?.call();
   }

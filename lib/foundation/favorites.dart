@@ -1165,37 +1165,57 @@ class LocalFavoritesManager with ChangeNotifier {
     if (!existsFolder(targetFolder)) {
       throw Exception("Target folder does not exist");
     }
-
-    var res = _db.select(
-      """
-    select * from "$targetFolder"
-    where id == ? and type == ?;
-  """,
-      [id, type.value],
-    );
-
-    if (res.isNotEmpty) {
+    if (sourceFolder == targetFolder) {
       return;
     }
 
-    _db.execute(
-      """
-      insert into "$targetFolder" (id, name, author, type, tags, cover_path, time, display_order)
-      select id, name, author, type, tags, cover_path, time, ?
-      from "$sourceFolder"
+    final sourceTable = _favoriteTable(sourceFolder);
+    final targetTable = _favoriteTable(targetFolder);
+    var moved = false;
+
+    _db.execute("BEGIN TRANSACTION");
+    try {
+      var res = _db.select(
+        """
+      select 1 from $targetTable
       where id == ? and type == ?;
     """,
-      [minValue(targetFolder) - 1, id, type.value],
-    );
+        [id, type.value],
+      );
 
-    _db.execute(
-      """
-    delete from "$sourceFolder"
-    where id == ? and type == ?;
-  """,
-      [id, type.value],
-    );
+      if (res.isEmpty) {
+        _db.execute(
+          """
+        insert or ignore into $targetTable
+          (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+        select id, name, author, type, tags, cover_path, time, translated_tags, ?
+        from $sourceTable
+        where id == ? and type == ?;
+      """,
+          [minValue(targetFolder) - 1, id, type.value],
+        );
+        if (_db.updatedRows > 0) {
+          _db.execute(
+            """
+          delete from $sourceTable
+          where id == ? and type == ?;
+        """,
+            [id, type.value],
+          );
+          moved = true;
+        }
+      }
+      _db.execute("COMMIT");
+    } catch (_) {
+      _db.execute("ROLLBACK");
+      rethrow;
+    }
 
+    if (!moved) {
+      return;
+    }
+    counts[sourceFolder] = count(sourceFolder);
+    counts[targetFolder] = count(targetFolder);
     notifyListeners();
   }
 

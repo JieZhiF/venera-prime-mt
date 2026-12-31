@@ -54,6 +54,8 @@ class SmoothScrollProvider extends StatefulWidget {
 class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
   late final ScrollController _controller;
 
+  bool _ownsController = false;
+
   double? _futurePosition;
 
   static bool _isMouseScroll = App.isDesktop;
@@ -68,7 +70,12 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
 
   @override
   void initState() {
-    _controller = widget.controller ?? ScrollController();
+    if (widget.controller != null) {
+      _controller = widget.controller!;
+    } else {
+      _controller = ScrollController();
+      _ownsController = true;
+    }
     super.initState();
     id = _id;
     _id++;
@@ -83,6 +90,9 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
   @override
   void dispose() {
     parent?.onChildInactive(id);
+    if (_ownsController) {
+      _controller.dispose();
+    }
     super.dispose();
   }
 
@@ -119,6 +129,7 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
             });
           }
           if (!_isMouseScroll) return;
+          if (!_controller.hasClients) return;
           var currentLocation = _controller.position.pixels;
           var old = _futurePosition;
           _futurePosition ??= currentLocation;
@@ -146,6 +157,7 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
             curve: Curves.linear,
           )
               .then((_) {
+            if (!mounted || !_controller.hasClients) return;
             var current = _controller.position.pixels;
             if (current == target && current == _futurePosition) {
               _futurePosition = null;

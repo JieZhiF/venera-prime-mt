@@ -23,9 +23,29 @@ class FileDownloader {
   late int _fileSize;
   bool _rangeSupported = true;
 
-  final _dio = Dio();
+  final _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 30),
+      sendTimeout: const Duration(seconds: 15),
+    ),
+  );
+
+  final _cancelToken = CancelToken();
 
   RandomAccessFile? _file;
+
+  Future<void> _closeFile() async {
+    final file = _file;
+    _file = null;
+    if (file != null) {
+      try {
+        await file.close();
+      } on FileSystemException {
+        // Already closed by concurrent stop()/cleanup.
+      }
+    }
+  }
 
   bool _isWriting = false;
 
@@ -108,7 +128,7 @@ class FileDownloader {
   }
 
   Future<void> _createTasks() async {
-    var res = await _dio.head(url);
+    var res = await _dio.head(url, cancelToken: _cancelToken);
     if (res.statusCode == null ||
         res.statusCode! < 200 ||
         res.statusCode! >= 400) {
@@ -170,16 +190,20 @@ class FileDownloader {
       await _createTasks();
 
       if (_canceled) {
-        await _file?.close();
-        _file = null;
+        await _closeFile();
         resultStream.close();
         return;
       }
 
       if (!_rangeSupported) {
-        await _downloadSingleStream();
-        await _file?.close();
-        _file = null;
+        final singleTask = _downloadSingleStream();
+        _activeDownloads.add(singleTask);
+        try {
+          await singleTask;
+        } finally {
+          _activeDownloads.remove(singleTask);
+        }
+        await _closeFile();
         if (_canceled) {
           resultStream.close();
           return;
@@ -192,9 +216,9 @@ class FileDownloader {
 
       // check if file is downloaded
       if (_currentBytes >= _fileSize) {
-        await _file!.close();
-        _file = null;
-        _reportStatus(resultStream);
+        await _closeFile();
+        await File("$savePath.download").deleteIfExists();
+        resultStream.add(DownloadingStatus(_fileSize, _fileSize, 0, true));
         resultStream.close();
         return;
       }
@@ -219,8 +243,7 @@ class FileDownloader {
       // start downloading
       await _scheduleDownload();
       if (_canceled) {
-        await _file?.close();
-        _file = null;
+        await _closeFile();
         resultStream.close();
         return;
       }
@@ -229,8 +252,7 @@ class FileDownloader {
           _blocks.every(
             (block) => block.downloadedBytes == block.end - block.start,
           );
-      await _file!.close();
-      _file = null;
+      await _closeFile();
       final actualLength = await File(savePath).length();
 
       // check if download is finished
@@ -249,14 +271,19 @@ class FileDownloader {
       resultStream.add(DownloadingStatus(_currentBytes, _fileSize, 0, true));
       resultStream.close();
     } catch (e, s) {
+      final cancelledByCaller =
+          _canceled && e is DioException && e.type == DioExceptionType.cancel;
       _canceled = true;
       await Future.wait(
-        _activeDownloads.map((task) => task.catchError((Object _) {})),
+        List<Future<void>>.from(
+          _activeDownloads.map((task) => task.catchError((Object _) {})),
+        ),
         eagerError: false,
       );
-      await _file?.close();
-      _file = null;
-      resultStream.addError(e, s);
+      await _closeFile();
+      if (!cancelledByCaller) {
+        resultStream.addError(e, s);
+      }
       resultStream.close();
     } finally {
       _progressTimer?.cancel();
@@ -265,8 +292,7 @@ class FileDownloader {
   }
 
   Future<void> _downloadSingleStream() async {
-    await _file?.close();
-    _file = null;
+    await _closeFile();
     await File(savePath).deleteIfExists();
     await File('$savePath.download').deleteIfExists();
     final file = File(savePath);
@@ -276,7 +302,9 @@ class FileDownloader {
     final response = await _dio.get<ResponseBody>(
       url,
       options: Options(responseType: ResponseType.stream),
+      cancelToken: _cancelToken,
     );
+    if (_canceled) return;
     if (response.statusCode == null ||
         response.statusCode! < 200 ||
         response.statusCode! >= 300 ||
@@ -290,6 +318,7 @@ class FileDownloader {
       await _file!.writeFrom(chunk);
       _currentBytes += chunk.length;
     }
+    if (_canceled) return;
     if (_currentBytes != _fileSize) {
       throw Exception(
         'Download size mismatch: expected $_fileSize, got $_currentBytes',
@@ -347,7 +376,11 @@ class FileDownloader {
       },
       preserveHeaderCase: true,
     );
-    final res = await _dio.get<ResponseBody>(url, options: options);
+    final res = await _dio.get<ResponseBody>(
+      url,
+      options: options,
+      cancelToken: _cancelToken,
+    );
     if (_canceled) return;
     final expectedStart = start + block.downloadedBytes;
     final expectedLength = end - expectedStart;
@@ -416,12 +449,16 @@ class FileDownloader {
 
   Future<void> stop() async {
     _canceled = true;
+    if (!_cancelToken.isCancelled) {
+      _cancelToken.cancel('Download stopped');
+    }
     await Future.wait(
-      List<Future<void>>.from(_activeDownloads),
+      List<Future<void>>.from(
+        _activeDownloads.map((task) => task.catchError((Object _) {})),
+      ),
       eagerError: false,
     );
-    await _file?.close();
-    _file = null;
+    await _closeFile();
   }
 }
 

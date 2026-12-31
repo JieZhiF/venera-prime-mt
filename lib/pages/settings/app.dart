@@ -794,10 +794,18 @@ class _AppSettingsState extends State<AppSettings> {
               hintText: "Size in MB".tl,
               inputValidator: RegExp(r"^\d+$"),
               onConfirm: (value) {
-                appdata.settings['cacheSize'] = int.parse(value);
+                const minCacheSizeMb = 1;
+                const maxCacheSizeMb = 1024 * 1024;
+                final parsed = int.tryParse(value);
+                if (parsed == null ||
+                    parsed < minCacheSizeMb ||
+                    parsed > maxCacheSizeMb) {
+                  return "Invalid input (1 - $maxCacheSizeMb MB)";
+                }
+                appdata.settings['cacheSize'] = parsed;
                 appdata.saveData();
                 setState(() {});
-                CacheManager().setLimitSize(appdata.settings['cacheSize']);
+                CacheManager().setLimitSize(parsed);
                 return null;
               },
             );
@@ -1016,11 +1024,11 @@ class _AppSettingsState extends State<AppSettings> {
                     canAuthenticateWithBiometrics ||
                     await auth.isDeviceSupported();
                 if (!canAuthenticate) {
+                  appdata.settings['authorizationRequired'] = false;
+                  unawaited(appdata.saveData());
+                  if (!mounted) return;
                   context.showMessage(message: "Biometrics not supported".tl);
-                  setState(() {
-                    appdata.settings['authorizationRequired'] = false;
-                  });
-                  appdata.saveData();
+                  setState(() {});
                   return;
                 }
               }
@@ -1447,6 +1455,13 @@ class LogsPage extends StatefulWidget {
 
 class _LogsPageState extends State<LogsPage> {
   String logLevelToShow = "all";
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1534,7 +1549,7 @@ class _LogsPageState extends State<LogsPage> {
       ),
       body: ListView.builder(
         reverse: true,
-        controller: ScrollController(),
+        controller: _scrollController,
         itemCount: logToShow.length,
         itemBuilder: (context, index) {
           index = logToShow.length - index - 1;
@@ -1647,6 +1662,12 @@ class _WebdavSettingState extends State<_WebdavSetting> {
   String pass = "";
   String disableSync = "";
 
+  late final TextEditingController _urlController;
+  late final TextEditingController _userController;
+  late final TextEditingController _passController;
+  late final TextEditingController _disableSyncController;
+  bool _obscurePass = true;
+
   bool autoSync = true;
 
   bool isTesting = false;
@@ -1663,13 +1684,25 @@ class _WebdavSettingState extends State<_WebdavSetting> {
       disableSync = rawDisableSync;
     }
     var configs = appdata.settings['webdav'] as List;
-    if (configs.length != 3 || configs.any((value) => value is! String)) {
-      return;
+    if (configs.length == 3 && configs.every((value) => value is String)) {
+      url = configs[0];
+      user = configs[1];
+      pass = configs[2];
+      autoSync = appdata.implicitData['webdavAutoSync'] ?? true;
     }
-    url = configs[0];
-    user = configs[1];
-    pass = configs[2];
-    autoSync = appdata.implicitData['webdavAutoSync'] ?? true;
+    _urlController = TextEditingController(text: url);
+    _userController = TextEditingController(text: user);
+    _passController = TextEditingController(text: pass);
+    _disableSyncController = TextEditingController(text: disableSync);
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _userController.dispose();
+    _passController.dispose();
+    _disableSyncController.dispose();
+    super.dispose();
   }
 
   void onAutoSyncChanged(bool value) {
@@ -1713,6 +1746,10 @@ class _WebdavSettingState extends State<_WebdavSetting> {
       user = config.user;
       pass = config.pass;
       disableSync = config.disableSync;
+      _urlController.text = config.url;
+      _userController.text = config.user;
+      _passController.text = config.pass;
+      _disableSyncController.text = config.disableSync;
       autoSync = false;
     });
     appdata.settings['webdav'] = [config.url, config.user, config.pass];
@@ -1741,7 +1778,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                 hintText: "A valid WebDav directory URL".tl,
                 border: OutlineInputBorder(),
               ),
-              controller: TextEditingController(text: url),
+              controller: _urlController,
               onChanged: (value) => url = value,
             ),
             const SizedBox(height: 12),
@@ -1750,16 +1787,27 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                 labelText: "Username".tl,
                 border: const OutlineInputBorder(),
               ),
-              controller: TextEditingController(text: user),
+              controller: _userController,
               onChanged: (value) => user = value,
             ),
             const SizedBox(height: 12),
             TextField(
+              obscureText: _obscurePass,
               decoration: InputDecoration(
                 labelText: "Password".tl,
                 border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscurePass ? Icons.visibility_off : Icons.visibility,
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _obscurePass = !_obscurePass;
+                    });
+                  },
+                ),
               ),
-              controller: TextEditingController(text: pass),
+              controller: _passController,
               onChanged: (value) => pass = value,
             ),
             const SizedBox(height: 12),
@@ -1832,7 +1880,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                   },
                 ),
               ),
-              controller: TextEditingController(text: disableSync),
+              controller: _disableSyncController,
               onChanged: (value) => disableSync = value,
             ),
             const SizedBox(height: 12),
@@ -1950,58 +1998,70 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                       setState(() {
                         isTesting = true;
                       });
-                      var testResult = upload
-                          ? await sync.uploadData(force: true)
-                          : await sync.downloadData();
-                      if (!mounted) {
-                        restoreOldConfig();
-                        return;
-                      }
-                      if (testResult.error &&
-                          upload &&
-                          DataSync.isRemoteNewerError(
-                            testResult.errorMessage,
-                          )) {
-                        final decision = await _confirmOverwriteNewerRemote(
-                          context,
-                          testResult.errorMessage!,
-                        );
+                      try {
+                        var testResult = upload
+                            ? await sync.uploadData(force: true)
+                            : await sync.downloadData();
                         if (!mounted) {
                           restoreOldConfig();
                           return;
                         }
-                        if (decision == 'download') {
-                          testResult = await sync.downloadData();
-                        } else if (decision == 'upload') {
-                          testResult = await sync.uploadData(
-                            force: true,
-                            allowOverwriteNewer: true,
+                        if (testResult.error &&
+                            upload &&
+                            DataSync.isRemoteNewerError(
+                              testResult.errorMessage,
+                            )) {
+                          final decision = await _confirmOverwriteNewerRemote(
+                            context,
+                            testResult.errorMessage ?? '',
                           );
-                        } else {
+                          if (!mounted) {
+                            restoreOldConfig();
+                            return;
+                          }
+                          if (decision == 'download') {
+                            testResult = await sync.downloadData();
+                          } else if (decision == 'upload') {
+                            testResult = await sync.uploadData(
+                              force: true,
+                              allowOverwriteNewer: true,
+                            );
+                          } else {
+                            restoreOldConfig();
+                            return;
+                          }
+                        }
+                        if (!mounted) {
+                          if (testResult.error) {
+                            restoreOldConfig();
+                          }
+                          return;
+                        }
+                        if (testResult.error) {
                           restoreOldConfig();
+                          context.showMessage(
+                            message:
+                                testResult.errorMessage ?? "Saved Failed".tl,
+                          );
+                          context.showMessage(message: "Saved Failed".tl);
+                        } else {
+                          appdata.saveData(false);
+                          context.showMessage(message: "Saved".tl);
+                          App.rootPop();
+                        }
+                      } catch (e, s) {
+                        Log.error('WebDAV', e, s);
+                        restoreOldConfig();
+                        if (mounted) {
+                          context.showMessage(message: formatUserError(e));
+                          context.showMessage(message: "Saved Failed".tl);
+                        }
+                      } finally {
+                        if (mounted && isTesting) {
                           setState(() {
                             isTesting = false;
                           });
-                          return;
                         }
-                      }
-                      if (!mounted) {
-                        if (testResult.error) {
-                          restoreOldConfig();
-                        }
-                        return;
-                      }
-                      if (testResult.error) {
-                        setState(() {
-                          isTesting = false;
-                        });
-                        restoreOldConfig();
-                        context.showMessage(message: testResult.errorMessage!);
-                        context.showMessage(message: "Saved Failed".tl);
-                      } else {
-                        appdata.saveData(false);
-                        context.showMessage(message: "Saved".tl);
-                        App.rootPop();
                       }
                     },
                     child: Text("Continue".tl),

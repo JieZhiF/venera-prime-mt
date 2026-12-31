@@ -22,7 +22,10 @@ import 'package:venera/utils/translations.dart';
 
 import '../js_engine.dart';
 import '../log.dart';
+import 'secure_credential_store.dart';
 import 'source_library.dart';
+
+export 'secure_credential_store.dart';
 
 part 'category.dart';
 
@@ -432,7 +435,18 @@ class ComicSource {
 
   var data = <String, dynamic>{};
 
-  bool get isLogged => data["account"] != null;
+  bool _hasSecureCredentials = false;
+
+  bool get hasSecureCredentials => _hasSecureCredentials;
+
+  void markHasSecureCredentials(bool value) {
+    _hasSecureCredentials = value;
+  }
+
+  bool get isLogged => data["account"] != null || _hasSecureCredentials;
+
+  static String stripCredentialsFromSourceDataJson(String raw) =>
+      SecureCredentialStore.stripCredentialsFromSourceDataJson(raw);
 
   final String filePath;
 
@@ -498,6 +512,36 @@ class ComicSource {
     return result;
   }
 
+  Future<bool> _writeDataFileAtomically(File file, String content) async {
+    // Compare with committed data, including after reload or a failed write.
+    // Repeated cookie/token saves must not trigger another full backup.
+    if (await file.exists() && await file.readAsString() == content) {
+      return false;
+    }
+    var tempFile = File("${file.path}.tmp");
+    var backupFile = File("${file.path}.bak");
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
+    }
+    await tempFile.writeAsString(content, flush: true);
+    await backupFile.deleteIgnoreError();
+    if (await file.exists()) {
+      // Backup export reads from another isolate. Keep the committed path
+      // present until the adjacent temporary file atomically replaces it.
+      await file.copy(backupFile.path);
+    }
+    try {
+      await tempFile.rename(file.path);
+      await backupFile.deleteIgnoreError();
+    } catch (_) {
+      if (!await file.exists() && await backupFile.exists()) {
+        await backupFile.rename(file.path);
+      }
+      rethrow;
+    }
+    return true;
+  }
+
   Future<void> loadData() => _withDataFile((file) async {
     if (await file.exists()) {
       try {
@@ -518,6 +562,20 @@ class ComicSource {
           return;
         }
         data = Map<String, dynamic>.from(decoded);
+        if (SecureCredentialStore.isCredentialList(data['account'])) {
+          final legacy = data['account'] as List;
+          final migrated = await SecureCredentialStore.instance
+              .saveAccountCredentials(
+                key,
+                legacy[0] as String,
+                legacy[1] as String,
+              );
+          if (migrated) {
+            _hasSecureCredentials = true;
+            data.remove('account');
+            await _writeDataFileAtomically(file, jsonEncode(data));
+          }
+        }
       } catch (e, s) {
         Log.error(
           "ComicSource",
@@ -527,45 +585,70 @@ class ComicSource {
     }
   });
 
-  Future<void> saveData() async {
+  Future<void> saveData() => _saveData(sync: true);
+
+  Future<void> saveDataWithoutSync() => _saveData(sync: false);
+
+  Future<void> _saveData({required bool sync}) async {
     // Capture this request before waiting: callers may mutate nested values
     // while another save is in flight.
+    final rawAccount = data['account'];
+    final hasLegacyCreds = SecureCredentialStore.isCredentialList(rawAccount);
+    final List<String>? creds = hasLegacyCreds
+        ? <String>[
+            (rawAccount as List)[0] as String,
+            rawAccount[1] as String,
+          ]
+        : null;
+    final clearedAccount =
+        data.containsKey('account') && data['account'] == null;
     final content = jsonEncode(data);
+    String? contentWithoutAccount;
+    if (hasLegacyCreds) {
+      final stripped = Map<String, dynamic>.from(data)..remove('account');
+      contentWithoutAccount = jsonEncode(stripped);
+    }
     await _withDataFile((file) async {
-      // Compare with committed data, including after reload or a failed write.
-      // Repeated cookie/token saves must not trigger another full backup.
-      if (await file.exists() && await file.readAsString() == content) return;
-      var tempFile = File("${file.path}.tmp");
-      var backupFile = File("${file.path}.bak");
-      if (!await file.parent.exists()) {
-        await file.parent.create(recursive: true);
-      }
-      await tempFile.writeAsString(content, flush: true);
-      await backupFile.deleteIgnoreError();
-      if (await file.exists()) {
-        // Backup export reads from another isolate. Keep the committed path
-        // present until the adjacent temporary file atomically replaces it.
-        await file.copy(backupFile.path);
-      }
-      try {
-        await tempFile.rename(file.path);
-        await backupFile.deleteIgnoreError();
-      } catch (_) {
-        if (!await file.exists() && await backupFile.exists()) {
-          await backupFile.rename(file.path);
+      String contentToWrite = content;
+      var shouldSync = sync;
+      if (creds != null) {
+        final stored = await SecureCredentialStore.instance
+            .saveAccountCredentials(key, creds[0], creds[1]);
+        if (stored) {
+          _hasSecureCredentials = true;
+          if (identical(data['account'], rawAccount)) {
+            data.remove('account');
+          }
+          contentToWrite = contentWithoutAccount!;
+        } else {
+          // Keyring unavailable/locked: keep legacy credentials in .data so
+          // login data is not lost, and do not trigger DataSync upload.
+          shouldSync = false;
         }
-        rethrow;
+      } else if (clearedAccount && (_hasSecureCredentials || account != null)) {
+        await SecureCredentialStore.instance.deleteAccountCredentials(key);
+        _hasSecureCredentials = false;
       }
-      DataSync().uploadData();
+      final changed = await _writeDataFileAtomically(file, contentToWrite);
+      if (changed && shouldSync) {
+        DataSync().uploadData();
+      }
     });
   }
 
   Future<bool> reLogin() async {
-    if (data["account"] == null) {
+    var creds = await SecureCredentialStore.instance.loadAccountCredentials(
+      key,
+    );
+    if (creds == null &&
+        SecureCredentialStore.isCredentialList(data["account"])) {
+      final legacy = data["account"] as List;
+      creds = <String>[legacy[0] as String, legacy[1] as String];
+    }
+    if (creds == null) {
       return false;
     }
-    final List accountData = data["account"];
-    var res = await account!.login!(accountData[0], accountData[1]);
+    var res = await account!.login!(creds[0], creds[1]);
     if (res.error) {
       Log.error("Failed to re-login", res.errorMessage ?? "Error");
     }

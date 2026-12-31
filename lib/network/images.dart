@@ -57,83 +57,105 @@ abstract class ImageDownloader {
       }
     }
 
-    var configs = <String, dynamic>{};
-    if (sourceKey != null) {
-      var comicSource = ComicSource.find(sourceKey);
-      configs = comicSource?.getThumbnailLoadingConfig?.call(url) ?? {};
-    }
-    configs['headers'] ??= {};
-    if (configs['headers']['user-agent'] == null &&
-        configs['headers']['User-Agent'] == null) {
-      configs['headers']['user-agent'] = webUA;
-    }
-
-    if (((configs['url'] as String?) ?? url).startsWith('cover.') &&
-        sourceKey != null) {
-      var comicSource = ComicSource.find(sourceKey);
-      if (comicSource != null) {
-        var comicInfo = await comicSource.loadComicInfo!(cid!);
-        yield* loadThumbnail(comicInfo.data.cover, sourceKey);
-        return;
+    JSInvokable? onResponseCallback;
+    try {
+      var configs = <String, dynamic>{};
+      if (sourceKey != null) {
+        var comicSource = ComicSource.find(sourceKey);
+        configs = comicSource?.getThumbnailLoadingConfig?.call(url) ?? {};
       }
-    }
+      final rawOnResponse = configs.remove('onResponse');
+      if (rawOnResponse is JSInvokable) {
+        onResponseCallback = rawOnResponse;
+      }
+      configs['headers'] ??= {};
+      if (configs['headers']['user-agent'] == null &&
+          configs['headers']['User-Agent'] == null) {
+        configs['headers']['user-agent'] = webUA;
+      }
 
-    var dio = AppDio(
-      BaseOptions(
-        headers: Map<String, dynamic>.from(configs['headers']),
-        method: configs['method'] ?? 'GET',
-        responseType: ResponseType.stream,
-      ),
-    );
+      if (((configs['url'] as String?) ?? url).startsWith('cover.') &&
+          sourceKey != null) {
+        var comicSource = ComicSource.find(sourceKey);
+        if (comicSource != null) {
+          var comicInfo = await comicSource.loadComicInfo!(cid!);
+          yield* loadThumbnail(comicInfo.data.cover, sourceKey);
+          return;
+        }
+      }
 
-    String requestUrl = configs['url'] ?? url;
-    if (requestUrl.startsWith('//')) {
-      requestUrl = 'https:$requestUrl';
-    }
-    var req = await dio.request<ResponseBody>(
-      requestUrl,
-      data: configs['data'],
-    );
-    if ((req.statusCode ?? 0) >= 400) {
-      throw Exception("Invalid Status Code: ${req.statusCode}");
-    }
-    var stream = req.data?.stream ?? (throw "Error: Empty response body.");
-    int? expectedBytes = req.data!.contentLength;
-    if (expectedBytes == -1) {
-      expectedBytes = null;
-    }
-    final buffer = BytesBuilder(copy: false);
-    var receivedBytes = 0;
-    await for (var data in stream) {
-      buffer.add(data);
-      receivedBytes += data.length;
-      if (expectedBytes != null) {
-        yield ImageDownloadProgress(
-          currentBytes: receivedBytes,
-          totalBytes: expectedBytes,
+      var dio = AppDio(
+        BaseOptions(
+          headers: Map<String, dynamic>.from(configs['headers']),
+          method: configs['method'] ?? 'GET',
+          responseType: ResponseType.stream,
+        ),
+      );
+
+      String requestUrl = configs['url'] ?? url;
+      if (requestUrl.startsWith('//')) {
+        requestUrl = 'https:$requestUrl';
+      }
+      var req = await dio.request<ResponseBody>(
+        requestUrl,
+        data: configs['data'],
+      );
+      if ((req.statusCode ?? 0) >= 400) {
+        throw Exception("Invalid Status Code: ${req.statusCode}");
+      }
+      var stream = req.data?.stream ?? (throw "Error: Empty response body.");
+      int? expectedBytes = req.data!.contentLength;
+      if (expectedBytes == -1) {
+        expectedBytes = null;
+      }
+      final buffer = BytesBuilder(copy: false);
+      var receivedBytes = 0;
+      await for (var data in stream) {
+        buffer.add(data);
+        receivedBytes += data.length;
+        if (expectedBytes != null) {
+          yield ImageDownloadProgress(
+            currentBytes: receivedBytes,
+            totalBytes: expectedBytes,
+          );
+        }
+      }
+
+      var imageBytes = buffer.takeBytes();
+
+      if (onResponseCallback != null) {
+        final callback = onResponseCallback;
+        onResponseCallback = null;
+        try {
+          dynamic result = callback([imageBytes]);
+          if (result is Future) {
+            result = await result;
+          }
+          if (result is! List<int>) {
+            throw "Error: Invalid onResponse result.";
+          }
+          imageBytes = result is Uint8List ? result : Uint8List.fromList(result);
+        } finally {
+          callback.free();
+        }
+      }
+
+      if (!detectFileType(imageBytes).mime.startsWith('image/')) {
+        throw const FormatException(
+          'Thumbnail response or processing result is not an image',
         );
       }
-    }
-
-    var imageBytes = buffer.takeBytes();
-
-    if (configs['onResponse'] is JSInvokable) {
-      final result = (configs['onResponse'] as JSInvokable)([imageBytes]);
-      if (result is! List<int>) {
-        throw "Error: Invalid onResponse result.";
+      if (canCache) {
+        await CacheManager().writeCache(cacheKey, imageBytes);
       }
-      imageBytes = result is Uint8List ? result : Uint8List.fromList(result);
-      (configs['onResponse'] as JSInvokable).free();
+      yield ImageDownloadProgress(
+        currentBytes: imageBytes.length,
+        totalBytes: imageBytes.length,
+        imageBytes: imageBytes,
+      );
+    } finally {
+      onResponseCallback?.free();
     }
-
-    if (canCache) {
-      await CacheManager().writeCache(cacheKey, imageBytes);
-    }
-    yield ImageDownloadProgress(
-      currentBytes: imageBytes.length,
-      totalBytes: imageBytes.length,
-      imageBytes: imageBytes,
-    );
   }
 
   static final _loadingImages =
@@ -259,8 +281,6 @@ abstract class ImageDownloader {
       }
     }
 
-    Future<Map<String, dynamic>?> Function()? onLoadFailed;
-
     var configs = <String, dynamic>{};
     if (sourceKey != null) {
       var comicSource = ComicSource.find(sourceKey);
@@ -274,19 +294,19 @@ abstract class ImageDownloader {
     }
     var retryLimit = 5;
     while (true) {
+      JSInvokable? onResponseCallback;
+      JSInvokable? onLoadFailedCallback;
       try {
-        configs['headers'] ??= {'user-agent': webUA};
-
-        if (configs['onLoadFailed'] is JSInvokable) {
-          onLoadFailed = () async {
-            dynamic result = (configs['onLoadFailed'] as JSInvokable)([]);
-            if (result is Future) {
-              result = await result;
-            }
-            if (result is! Map<String, dynamic>) return null;
-            return result;
-          };
+        final rawOnResponse = configs.remove('onResponse');
+        if (rawOnResponse is JSInvokable) {
+          onResponseCallback = rawOnResponse;
         }
+        final rawOnLoadFailed = configs.remove('onLoadFailed');
+        if (rawOnLoadFailed is JSInvokable) {
+          onLoadFailedCallback = rawOnLoadFailed;
+        }
+
+        configs['headers'] ??= {'user-agent': webUA};
 
         var dio = AppDio(
           BaseOptions(
@@ -321,8 +341,9 @@ abstract class ImageDownloader {
 
         var imageData = buffer.takeBytes();
 
-        if (configs['onResponse'] is JSInvokable) {
-          final callback = configs.remove('onResponse') as JSInvokable;
+        if (onResponseCallback != null) {
+          final callback = onResponseCallback;
+          onResponseCallback = null;
           try {
             dynamic result = callback([imageData]);
             if (result is Future) result = await result;
@@ -358,15 +379,22 @@ abstract class ImageDownloader {
         );
         return;
       } catch (e) {
-        if (retryLimit < 0 || onLoadFailed == null) {
+        if (retryLimit < 0 || onLoadFailedCallback == null) {
           rethrow;
         }
+        final callback = onLoadFailedCallback;
+        onLoadFailedCallback = null;
         Map<String, dynamic>? newConfig;
         try {
-          newConfig = await onLoadFailed();
+          dynamic result = callback([]);
+          if (result is Future) {
+            result = await result;
+          }
+          if (result is Map<String, dynamic>) {
+            newConfig = result;
+          }
         } finally {
-          (configs['onLoadFailed'] as JSInvokable).free();
-          onLoadFailed = null;
+          callback.free();
         }
         if (newConfig == null) {
           rethrow;
@@ -374,9 +402,8 @@ abstract class ImageDownloader {
         configs = newConfig;
         retryLimit--;
       } finally {
-        if (onLoadFailed != null) {
-          (configs['onLoadFailed'] as JSInvokable).free();
-        }
+        onResponseCallback?.free();
+        onLoadFailedCallback?.free();
       }
     }
   }
@@ -387,9 +414,11 @@ abstract class ImageDownloader {
 class _StreamWrapper<T> {
   final Stream<T> _stream;
 
-  final List<StreamController> controllers = [];
+  final List<StreamController<T>> controllers = [];
 
   final void Function(_StreamWrapper<T> wrapper) onClosed;
+
+  StreamSubscription<T>? _subscription;
 
   bool isClosed = false;
 
@@ -397,33 +426,43 @@ class _StreamWrapper<T> {
     _listen();
   }
 
-  void _listen() async {
-    try {
-      await for (var data in _stream) {
-        if (isClosed) {
-          break;
-        }
-        for (var controller in controllers) {
+  void _listen() {
+    _subscription = _stream.listen(
+      (data) {
+        if (isClosed) return;
+        for (var controller in List<StreamController<T>>.from(controllers)) {
           if (!controller.isClosed) {
             controller.add(data);
           }
         }
-      }
-    } catch (e) {
-      for (var controller in controllers) {
-        if (!controller.isClosed) {
-          controller.addError(e);
+      },
+      onError: (Object e, StackTrace st) {
+        for (var controller in List<StreamController<T>>.from(controllers)) {
+          if (!controller.isClosed) {
+            controller.addError(e, st);
+          }
         }
-      }
-    } finally {
-      for (var controller in controllers) {
-        if (!controller.isClosed) {
-          controller.close();
-        }
+        _finish();
+      },
+      onDone: _finish,
+      cancelOnError: true,
+    );
+  }
+
+  void _finish() {
+    if (isClosed) return;
+    isClosed = true;
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
+    for (var controller in List<StreamController<T>>.from(controllers)) {
+      if (!controller.isClosed) {
+        controller.close();
       }
     }
     controllers.clear();
-    isClosed = true;
     onClosed(this);
   }
 
@@ -435,16 +474,15 @@ class _StreamWrapper<T> {
     controllers.add(controller);
     controller.onCancel = () {
       controllers.remove(controller);
+      if (controllers.isEmpty) {
+        cancel();
+      }
     };
     return controller.stream;
   }
 
   void cancel() {
-    for (var controller in controllers) {
-      controller.close();
-    }
-    controllers.clear();
-    isClosed = true;
+    _finish();
   }
 }
 

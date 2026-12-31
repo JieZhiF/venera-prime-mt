@@ -29,6 +29,17 @@ class _CategoriesPageState extends State<CategoriesPage>
 
   late TabController controller;
 
+  final List<TabController> _oldControllers = [];
+
+  void _disposeControllerLater(TabController old) {
+    _oldControllers.add(old);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_oldControllers.remove(old)) {
+        old.dispose();
+      }
+    });
+  }
+
   List<String> _readCategories() {
     var configured = List.from(
       appdata.settings["categories"],
@@ -49,15 +60,17 @@ class _CategoriesPageState extends State<CategoriesPage>
       final selectedCategory =
           categories.isEmpty ? null : categories[controller.index];
       final selectedIndex = next.indexOf(selectedCategory ?? '');
-      controller.dispose();
+      final oldController = controller;
+      final nextController = TabController(
+        length: next.length,
+        initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
+        vsync: this,
+      );
       setState(() {
         categories = next;
-        controller = TabController(
-          length: categories.length,
-          initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
-          vsync: this,
-        );
+        controller = nextController;
       });
+      _disposeControllerLater(oldController);
     } else if (categories.isEmpty) {
       setState(() {});
     }
@@ -78,6 +91,10 @@ class _CategoriesPageState extends State<CategoriesPage>
 
   @override
   void dispose() {
+    for (final old in _oldControllers) {
+      old.dispose();
+    }
+    _oldControllers.clear();
     controller.dispose();
     appdata.settings.removeListener(onSettingsChanged);
     ComicSourceManager().removeListener(onSettingsChanged);

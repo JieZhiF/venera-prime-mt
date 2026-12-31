@@ -33,7 +33,8 @@ class _ReaderGestureDetectorState
 
   final _dragListeners = <_DragListener>[];
 
-  int fingers = 0;
+  final Set<int> _activePointers = <int>{};
+  int get fingers => _activePointers.length;
   bool _scrolling = false;
   int _scrollGeneration = 0;
   bool _stopTap = false;
@@ -78,9 +79,9 @@ class _ReaderGestureDetectorState
           _previousEvent = null;
           return;
         }
-        if (fingers == 0) _stopTap = _scrolling;
-        fingers++;
-        if (fingers == 1) _longPressInProgress = false;
+        if (_activePointers.isEmpty) _stopTap = _scrolling;
+        _activePointers.add(event.pointer);
+        if (_activePointers.length == 1) _longPressInProgress = false;
         if (ignoreNextTag) {
           ignoreNextTag = false;
           return;
@@ -99,11 +100,12 @@ class _ReaderGestureDetectorState
         _longPressTimer?.cancel();
         _longPressTimer = Timer(_kLongPressMinTime, () {
           if (!mounted || reader.page != page || reader.eid != chapter) return;
-          if (_lastTapPointer == event.pointer && fingers == 1) {
-            if (_lastTapMoveDistance!.distanceSquared < 20.0 * 20.0) {
+          if (_lastTapPointer == event.pointer && _activePointers.length == 1) {
+            if (_lastTapMoveDistance != null &&
+                _lastTapMoveDistance!.distanceSquared < 20.0 * 20.0) {
               onLongPressedDown(event.position);
               _longPressInProgress = true;
-            } else {
+            } else if (_lastTapMoveDistance != null) {
               _dragInProgress = true;
               for (var dragListener in _dragListeners) {
                 dragListener.onStart?.call(event.position);
@@ -114,7 +116,7 @@ class _ReaderGestureDetectorState
         });
       },
       onPointerMove: (event) {
-        if (event.pointer == _lastTapPointer) {
+        if (event.pointer == _lastTapPointer && _lastTapMoveDistance != null) {
           _lastTapMoveDistance = event.delta + _lastTapMoveDistance!;
         }
         if (_dragInProgress) {
@@ -125,22 +127,7 @@ class _ReaderGestureDetectorState
       },
       onPointerUp: (event) {
         _longPressTimer?.cancel();
-        fingers--;
-        if (_longPressInProgress) {
-          onLongPressedUp(event.position);
-        }
-        if (_dragInProgress) {
-          for (var dragListener in _dragListeners) {
-            dragListener.onEnd?.call();
-          }
-          _dragInProgress = false;
-        }
-        _lastTapPointer = null;
-        _lastTapMoveDistance = null;
-      },
-      onPointerCancel: (event) {
-        _longPressTimer?.cancel();
-        fingers--;
+        _activePointers.remove(event.pointer);
         if (_longPressInProgress) {
           _longPressInProgress = false;
           onLongPressedUp(event.position);
@@ -151,8 +138,28 @@ class _ReaderGestureDetectorState
           }
           _dragInProgress = false;
         }
-        _lastTapPointer = null;
-        _lastTapMoveDistance = null;
+        if (_activePointers.isEmpty || _lastTapPointer == event.pointer) {
+          _lastTapPointer = null;
+          _lastTapMoveDistance = null;
+        }
+      },
+      onPointerCancel: (event) {
+        _longPressTimer?.cancel();
+        _activePointers.remove(event.pointer);
+        if (_longPressInProgress) {
+          _longPressInProgress = false;
+          onLongPressedUp(event.position);
+        }
+        if (_dragInProgress) {
+          for (var dragListener in _dragListeners) {
+            dragListener.onEnd?.call();
+          }
+          _dragInProgress = false;
+        }
+        if (_activePointers.isEmpty || _lastTapPointer == event.pointer) {
+          _lastTapPointer = null;
+          _lastTapMoveDistance = null;
+        }
       },
       onPointerSignal: (event) {
         if (event is PointerScrollEvent) {

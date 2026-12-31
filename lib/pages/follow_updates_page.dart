@@ -657,7 +657,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
       context: App.rootContext,
       initialTime: parseFixedCheckTime() ?? TimeOfDay.now(),
     );
-    if (selected == null) {
+    if (!mounted || selected == null) {
       return;
     }
     await saveFollowUpdateSetting(

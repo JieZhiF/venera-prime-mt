@@ -1,4 +1,6 @@
 import 'dart:async' show Future;
+import 'dart:convert' show utf8;
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera/foundation/app.dart';
@@ -19,23 +21,79 @@ class LocalFavoriteImageProvider
 
   final int intKey;
 
+  static int _tempFileCounter = 0;
+
+  static String cacheFileNameForKey(String key) {
+    return sha256.convert(utf8.encode(key)).toString();
+  }
+
+  static File _cacheFileForKey(String key) {
+    return File(
+      FilePath.join(App.dataPath, 'favorite_cover', cacheFileNameForKey(key)),
+    );
+  }
+
+  static File _legacyCacheFileForKey(String key) {
+    return File(
+      FilePath.join(App.dataPath, 'favorite_cover', key.hashCode.toString()),
+    );
+  }
+
   static void delete(String id, int intKey) {
-    var fileName = (id + intKey.toString()).hashCode.toString();
-    var file = File(FilePath.join(App.dataPath, 'favorite_cover', fileName));
+    final key = id + intKey.toString();
+    final file = _cacheFileForKey(key);
     if (file.existsSync()) {
-      file.delete();
+      file.deleteSync();
+    }
+    final legacyFile = _legacyCacheFileForKey(key);
+    if (legacyFile.path != file.path && legacyFile.existsSync()) {
+      legacyFile.deleteSync();
+    }
+  }
+
+  static Future<Uint8List?> _readValidCacheFile(File file) async {
+    if (!await file.exists()) {
+      return null;
+    }
+    final length = await file.length();
+    if (length == 0) {
+      await file.deleteIgnoreError();
+      return null;
+    }
+    return await file.readAsBytes();
+  }
+
+  static Future<void> _writeCacheAtomically(File target, Uint8List data) async {
+    if (data.isEmpty) {
+      throw 'Error: Empty response body.';
+    }
+    await target.parent.create(recursive: true);
+    final temp = File(
+      '${target.path}.${DateTime.now().microsecondsSinceEpoch}_${_tempFileCounter++}.tmp',
+    );
+    try {
+      await temp.writeAsBytes(data, flush: true);
+      await temp.rename(target.path);
+    } catch (_) {
+      await temp.deleteIgnoreError();
+      rethrow;
     }
   }
 
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
     final sourceKey = intKey == 0 ? null : ComicType(intKey).sourceKey;
-    var fileName = key.hashCode.toString();
-    var file = File(FilePath.join(App.dataPath, 'favorite_cover', fileName));
-    if (await file.exists()) {
-      return await file.readAsBytes();
-    } else {
-      await file.create(recursive: true);
+    final file = _cacheFileForKey(key);
+    final cached = await _readValidCacheFile(file);
+    if (cached != null) {
+      return cached;
+    }
+    final legacyFile = _legacyCacheFileForKey(key);
+    if (legacyFile.path != file.path) {
+      final legacyCached = await _readValidCacheFile(legacyFile);
+      if (legacyCached != null) {
+        return legacyCached;
+      }
     }
     checkStop();
     await for (var progress in ImageDownloader.loadThumbnail(url, sourceKey)) {
@@ -46,7 +104,10 @@ class LocalFavoriteImageProvider
       ));
       if (progress.imageBytes != null) {
         var data = progress.imageBytes!;
-        await file.writeAsBytes(data);
+        if (data.isEmpty) {
+          throw "Error: Empty response body.";
+        }
+        await _writeCacheAtomically(file, data);
         return data;
       }
     }

@@ -41,6 +41,12 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
     super.initState();
   }
 
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
   void onPop() {
     List<ImageFavorite> tempList = cancelImageFavorites.entries
         .where((e) => e.value == true)
@@ -88,8 +94,14 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
             return;
           }
           if (event is PointerScrollEvent) {
+            if (!controller.hasClients ||
+                controller.page == null ||
+                images.isEmpty) {
+              return;
+            }
+            final page = controller.page!;
             if (event.scrollDelta.dy > 0) {
-              if (controller.page! >= images.length - 1) {
+              if (page >= images.length - 1) {
                 return;
               }
               controller.nextPage(
@@ -97,7 +109,7 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
                 curve: Curves.ease,
               );
             } else {
-              if (controller.page! <= 0) {
+              if (page <= 0) {
                 return;
               }
               controller.previousPage(
@@ -156,7 +168,7 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
   }
 
   Widget buildPageInfo() {
-    var text = "${currentPage + 1}/${images.length}";
+    var text = images.isEmpty ? "0/0" : "${currentPage + 1}/${images.length}";
     return Positioned(
       height: 40,
       left: 0,
@@ -224,18 +236,34 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
         icon: Icons.image_outlined,
         text: "Save Image".tl,
         onClick: () async {
-          var temp = images[currentPage];
-          var imageProvider = ImageFavoritesProvider(temp);
-          var data = await imageProvider.load(null, null);
-          var fileType = detectFileType(data);
-          var fileName = "${currentPage + 1}.${fileType.ext}";
-          await saveFile(filename: fileName, data: data);
+          if (images.isEmpty ||
+              currentPage < 0 ||
+              currentPage >= images.length) {
+            return;
+          }
+          try {
+            var temp = images[currentPage];
+            var imageProvider = ImageFavoritesProvider(temp);
+            var data = await imageProvider.load(null, null);
+            var fileType = detectFileType(data);
+            var fileName = "${currentPage + 1}${fileType.ext}";
+            await saveFile(filename: fileName, data: data);
+          } catch (e) {
+            if (mounted) {
+              context.showMessage(message: "Error".tl);
+            }
+          }
         },
       ),
       MenuEntry(
         icon: Icons.menu_book_outlined,
         text: "Read".tl,
         onClick: () async {
+          if (images.isEmpty ||
+              currentPage < 0 ||
+              currentPage >= images.length) {
+            return;
+          }
           var comic = widget.comic;
           var ep = images[currentPage].ep;
           var page = images[currentPage].page;

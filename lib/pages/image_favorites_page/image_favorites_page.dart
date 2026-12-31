@@ -81,7 +81,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
         isFilter = timeFilterSelect.contains(ele.time);
       }
       if (numFilterSelect != numFilterList[0]) {
-        isFilter = ele.images.length > numFilterSelect;
+        isFilter = isFilter && ele.images.length > numFilterSelect;
       }
       return isFilter;
     }).toList();
@@ -97,8 +97,10 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
         comics.sort((a, b) => b.images.length.compareTo(a.images.length));
       case ImageFavoriteSortType.favoritesCompareComicPages:
         comics.sort((a, b) {
-          double tempA = a.images.length / a.maxPageFromEp;
-          double tempB = b.images.length / b.maxPageFromEp;
+          double tempA =
+              a.maxPageFromEp > 0 ? a.images.length / a.maxPageFromEp : 0;
+          double tempB =
+              b.maxPageFromEp > 0 ? b.images.length / b.maxPageFromEp : 0;
           return tempB.compareTo(tempA);
         });
     }
@@ -130,6 +132,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
   void dispose() {
     ImageFavoriteManager().removeListener(updateImageFavorites);
     ComicSourceManager().removeListener(update);
+    controller.dispose();
     scrollController.dispose();
     super.dispose();
   }
@@ -393,7 +396,9 @@ class _ImageFavoritesDialogState extends State<_ImageFavoritesDialog> {
     };
     if (timeRangeType == TimeRangeType.custom) {
       end = widget.initTimeFilterSelect.end;
-      start = end!.subtract(widget.initTimeFilterSelect.duration);
+      if (end != null) {
+        start = end!.subtract(widget.initTimeFilterSelect.duration);
+      }
     }
   }
 
@@ -463,7 +468,7 @@ class _ImageFavoritesDialogState extends State<_ImageFavoritesDialog> {
                                   firstDate: DateTime(2000),
                                   lastDate: end ?? DateTime.now(),
                                 );
-                                if (date != null) {
+                                if (date != null && mounted) {
                                   setState(() {
                                     start = date;
                                   });
@@ -486,7 +491,7 @@ class _ImageFavoritesDialogState extends State<_ImageFavoritesDialog> {
                                   firstDate: start ?? DateTime(2000),
                                   lastDate: DateTime.now(),
                                 );
-                                if (date != null) {
+                                if (date != null && mounted) {
                                   setState(() {
                                     end = date;
                                   });
@@ -524,9 +529,14 @@ class _ImageFavoritesDialogState extends State<_ImageFavoritesDialog> {
       actions: [
         FilledButton(
           onPressed: () {
-            appdata.implicitData["image_favorites_sort"] = sortType.value;
             TimeRange timeRange;
             if (timeRangeType == TimeRangeType.custom) {
+              if (start == null || end == null || end!.isBefore(start!)) {
+                context.showMessage(
+                  message: "Please select a valid date range".tl,
+                );
+                return;
+              }
               timeRange = TimeRange(
                 end: end,
                 duration: end!.difference(start!),
@@ -541,6 +551,7 @@ class _ImageFavoritesDialogState extends State<_ImageFavoritesDialog> {
                 _ => TimeRange.all,
               };
             }
+            appdata.implicitData["image_favorites_sort"] = sortType.value;
             appdata.implicitData["image_favorites_time_filter"] = timeRange
                 .toString();
             appdata.implicitData["image_favorites_number_filter"] = numFilter;

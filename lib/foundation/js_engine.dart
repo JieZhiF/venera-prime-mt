@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -45,12 +46,303 @@ class JavaScriptRuntimeException implements Exception {
   }
 }
 
+class JsIpcPolicyException implements Exception {
+  final String code;
+  final String message;
+
+  const JsIpcPolicyException(this.code, this.message);
+
+  @override
+  String toString() => 'JsIpcPolicyException($code): $message';
+}
+
+/// Immutable Dart-side IPC isolation policy bound to a [JsEngine] runtime or
+/// execution zone. Never derived from untrusted JS message fields.
+class JsIpcScope {
+  static const Set<String> protectedDataKeys = {'setting', 'settings'};
+
+  /// Bound comic source key. When non-null, all source-scoped IPC methods
+  /// (`load_data`, `save_data`, `delete_data`, `load_setting`, `isLogged`)
+  /// are locked to this key and reject any mismatching JS-supplied `key`.
+  final String? sourceKey;
+
+  /// Optional allowlist of lowercase hostnames/domains accessible via `cookie`
+  /// IPC. When non-null (including empty), only exact matches or strict
+  /// subdomains of entries in this set are permitted.
+  final Set<String>? allowedCookieDomains;
+
+  /// Explicit static grant for `getClipboard` (default-deny).
+  final bool allowClipboardRead;
+
+  /// Explicit static grant for `setClipboard` (default-deny).
+  final bool allowClipboardWrite;
+
+  /// Optional dynamic user-gesture/capability check. When non-null, it is
+  /// authoritative for clipboard access (`isWrite == false` for read,
+  /// `true` for write). Note: closures are not sendable across isolates.
+  final bool Function(bool isWrite)? clipboardAccessCheck;
+
+  /// Whether an unbound scope (`sourceKey == null`) may trust caller-supplied
+  /// `message['key']`. Defaults to `false`.
+  final bool allowCallerSuppliedSourceKey;
+
+  const JsIpcScope({
+    this.sourceKey,
+    this.allowedCookieDomains,
+    this.allowClipboardRead = false,
+    this.allowClipboardWrite = false,
+    this.clipboardAccessCheck,
+    this.allowCallerSuppliedSourceKey = false,
+  });
+
+  /// Creates an isolated scope bound to [sourceKey].
+  ///
+  /// When [allowedCookieDomains] is omitted, cookie access defaults to denied
+  /// (empty set) so sources must explicitly declare their allowed domains.
+  factory JsIpcScope.forSource(
+    String sourceKey, {
+    Iterable<String>? allowedCookieDomains,
+    bool allowClipboardRead = false,
+    bool allowClipboardWrite = false,
+    bool Function(bool isWrite)? clipboardAccessCheck,
+  }) {
+    if (sourceKey.isEmpty) {
+      throw ArgumentError.value(sourceKey, 'sourceKey', 'must not be empty');
+    }
+    final normalizedDomains = <String>{};
+    if (allowedCookieDomains != null) {
+      for (final domain in allowedCookieDomains) {
+        final normalized = normalizeDomain(domain);
+        if (normalized != null) {
+          normalizedDomains.add(normalized);
+        }
+      }
+    }
+    return JsIpcScope(
+      sourceKey: sourceKey,
+      allowedCookieDomains: Set.unmodifiable(normalizedDomains),
+      allowClipboardRead: allowClipboardRead,
+      allowClipboardWrite: allowClipboardWrite,
+      clipboardAccessCheck: clipboardAccessCheck,
+      allowCallerSuppliedSourceKey: false,
+    );
+  }
+
+  /// Creates a source-bound scope deriving its initial cookie domain allowlist
+  /// from [sourceUrl] (if it is a valid `http`/`https` URL).
+  factory JsIpcScope.fromSourceUrl(
+    String sourceKey,
+    String? sourceUrl, {
+    Iterable<String>? extraCookieDomains,
+    bool allowClipboardRead = false,
+    bool allowClipboardWrite = false,
+    bool Function(bool isWrite)? clipboardAccessCheck,
+  }) {
+    final domains = <String>{
+      if (extraCookieDomains != null) ...extraCookieDomains,
+    };
+    if (sourceUrl != null && sourceUrl.isNotEmpty) {
+      final parsed = Uri.tryParse(sourceUrl);
+      if (parsed != null &&
+          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+          parsed.host.isNotEmpty) {
+        domains.add(parsed.host);
+      }
+    }
+    return JsIpcScope.forSource(
+      sourceKey,
+      allowedCookieDomains: domains,
+      allowClipboardRead: allowClipboardRead,
+      allowClipboardWrite: allowClipboardWrite,
+      clipboardAccessCheck: clipboardAccessCheck,
+    );
+  }
+
+  /// Restricted sandbox for background `compute(...)` worker isolates:
+  /// no source data access, no cookie access, and no clipboard access.
+  const JsIpcScope.computeSandbox()
+    : sourceKey = null,
+      allowedCookieDomains = const <String>{},
+      allowClipboardRead = false,
+      allowClipboardWrite = false,
+      clipboardAccessCheck = null,
+      allowCallerSuppliedSourceKey = false;
+
+  static bool _isIpLiteral(String host) {
+    return host.contains(':') ||
+        RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host);
+  }
+
+  static String? normalizeDomain(String raw) {
+    var value = raw.trim().toLowerCase();
+    if (value.isEmpty) return null;
+    if (value.contains('://')) {
+      final parsed = Uri.tryParse(value);
+      if (parsed == null || parsed.host.isEmpty) return null;
+      value = parsed.host.toLowerCase();
+    }
+    value = value.replaceAll(RegExp(r'^\.+|\.+$'), '');
+    if (value.isEmpty ||
+        value.contains('/') ||
+        value.contains('@') ||
+        value.contains('?') ||
+        value.contains('#') ||
+        RegExp(r'\s').hasMatch(value)) {
+      return null;
+    }
+    if (value.startsWith('[') && value.endsWith(']')) {
+      value = value.substring(1, value.length - 1);
+    }
+    return value.isEmpty ? null : value;
+  }
+
+  static bool hostMatchesDomain(String host, String allowedDomain) {
+    final normalizedHost = normalizeDomain(host);
+    final normalizedAllowed = normalizeDomain(allowedDomain);
+    if (normalizedHost == null || normalizedAllowed == null) {
+      return false;
+    }
+    if (normalizedHost == normalizedAllowed) {
+      return true;
+    }
+    if (_isIpLiteral(normalizedHost) || _isIpLiteral(normalizedAllowed)) {
+      return false;
+    }
+    return normalizedHost.endsWith('.$normalizedAllowed');
+  }
+
+  String resolveSourceKey(Object? callerKey) {
+    if (sourceKey != null) {
+      if (callerKey != null && callerKey != sourceKey) {
+        throw JsIpcPolicyException(
+          'cross_source_access',
+          'Source "$sourceKey" cannot access data for source "$callerKey".',
+        );
+      }
+      return sourceKey!;
+    }
+    if (!allowCallerSuppliedSourceKey) {
+      throw const JsIpcPolicyException(
+        'unbound_source_scope',
+        'Source data access requires a Dart-bound source scope.',
+      );
+    }
+    if (callerKey is! String || callerKey.isEmpty) {
+      throw const JsIpcPolicyException(
+        'invalid_source_key',
+        'Source key must be a non-empty string.',
+      );
+    }
+    return callerKey;
+  }
+
+  Uri validateCookieUri(Object? rawUrl, {String? cookieDomain}) {
+    if (rawUrl is! String || rawUrl.isEmpty) {
+      throw const JsIpcPolicyException(
+        'invalid_cookie_url',
+        'Cookie URL must be a non-empty string.',
+      );
+    }
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw JsIpcPolicyException(
+        'invalid_cookie_url',
+        'Cookie URL must use http or https with a valid host: $rawUrl',
+      );
+    }
+    final allowed = allowedCookieDomains;
+    if (allowed != null) {
+      final hostAllowed = allowed.any(
+        (domain) => hostMatchesDomain(uri.host, domain),
+      );
+      if (!hostAllowed) {
+        throw JsIpcPolicyException(
+          'cookie_domain_denied',
+          'Source "${sourceKey ?? 'sandbox'}" cannot access cookies for host "${uri.host}".',
+        );
+      }
+      if (cookieDomain != null && cookieDomain.isNotEmpty) {
+        final normalizedCookieDomain = normalizeDomain(cookieDomain);
+        final domainAllowed =
+            normalizedCookieDomain != null &&
+            allowed.any(
+              (domain) => hostMatchesDomain(normalizedCookieDomain, domain),
+            );
+        if (!domainAllowed) {
+          throw JsIpcPolicyException(
+            'cookie_domain_denied',
+            'Source "${sourceKey ?? 'sandbox'}" cannot set cookie domain "$cookieDomain".',
+          );
+        }
+      }
+    }
+    return uri;
+  }
+
+  void ensureClipboardAllowed({required bool isWrite}) {
+    final check = clipboardAccessCheck;
+    final permitted = check != null
+        ? check(isWrite)
+        : (isWrite ? allowClipboardWrite : allowClipboardRead);
+    if (!permitted) {
+      throw JsIpcPolicyException(
+        'clipboard_denied',
+        '${isWrite ? 'setClipboard' : 'getClipboard'} requires explicit permission or user gesture.',
+      );
+    }
+  }
+}
+
+const _ipcScopeZoneKey = #veneraJsIpcScope;
+
 class JsEngine with _JSEngineApi, JsUiApi, Init {
   factory JsEngine() => _cache ?? (_cache = JsEngine._create());
 
+  /// Creates a dedicated, isolated JS runtime immutably bound to [scope].
+  ///
+  /// The returned instance is not stored in the shared singleton cache, and
+  /// its [dispose] does not clear [JsEngine()].
+  factory JsEngine.createIsolated(JsIpcScope scope) =>
+      JsEngine._create(boundScope: scope);
+
   static JsEngine? _cache;
 
-  JsEngine._create();
+  static const JsIpcScope _defaultUnboundScope = JsIpcScope(
+    allowCallerSuppliedSourceKey: true,
+    allowedCookieDomains: null,
+    allowClipboardRead: false,
+    allowClipboardWrite: false,
+  );
+
+  final JsIpcScope? _boundScope;
+
+  JsEngine._create({this._boundScope});
+
+  JsIpcScope? get boundScope => _boundScope;
+
+  JsIpcScope _effectiveScope([JsIpcScope? override]) {
+    if (_boundScope != null) {
+      return _boundScope;
+    }
+    if (override != null) {
+      return override;
+    }
+    final zoneScope = Zone.current[_ipcScopeZoneKey];
+    if (zoneScope is JsIpcScope) {
+      return zoneScope;
+    }
+    return _defaultUnboundScope;
+  }
+
+  /// Runs [action] inside a zone carrying [scope] on the shared engine.
+  ///
+  /// Has no effect on isolated engines created via [JsEngine.createIsolated],
+  /// whose Dart-bound [boundScope] is always enforced.
+  static T runWithScope<T>(JsIpcScope scope, T Function() action) {
+    return runZoned(action, zoneValues: {_ipcScopeZoneKey: scope});
+  }
 
   FlutterQjs? _engine;
 
@@ -107,6 +399,14 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       (setGlobalFunc as JSInvokable)(["sendMessage", _messageReceiver]);
       setGlobalFunc(["appVersion", App.version]);
       setGlobalFunc.free();
+      final boundKey = _boundScope?.sourceKey;
+      if (boundKey != null) {
+        final defineBoundKey = _engine!.evaluate(
+          "(k) => { Object.defineProperty(globalThis, 'boundSourceKey', { value: k, writable: false, configurable: false, enumerable: false }); }",
+        );
+        (defineBoundKey as JSInvokable)([boundKey]);
+        defineBoundKey.free();
+      }
       Uint8List jsInit;
       if (_jsInitCache != null) {
         jsInit = _jsInitCache!;
@@ -121,13 +421,17 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   }
 
   @visibleForTesting
-  Object? handleMessageForTesting(dynamic message) => _messageReceiver(message);
+  Object? handleMessageForTesting(dynamic message, {JsIpcScope? scope}) =>
+      _messageReceiverWithScope(message, scope);
 
-  Object? _messageReceiver(dynamic message) {
+  Object? _messageReceiver(dynamic message) => _messageReceiverWithScope(message);
+
+  Object? _messageReceiverWithScope(dynamic message, [JsIpcScope? scopeOverride]) {
     try {
       if (message is Map<dynamic, dynamic>) {
         if (message["method"] == null) return null;
         String method = message["method"] as String;
+        final scope = _effectiveScope(scopeOverride);
         switch (method) {
           case "log":
             String level = message["level"];
@@ -142,23 +446,47 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
               message["content"].toString(),
             );
           case 'load_data':
-            String key = message["key"];
-            String dataKey = message["data_key"];
+            final key = scope.resolveSourceKey(message["key"]);
+            final dataKey = message["data_key"];
+            if (dataKey is! String) {
+              throw const JsIpcPolicyException(
+                'invalid_data_key',
+                'data_key must be a string.',
+              );
+            }
             return ComicSource.find(key)?.data[dataKey];
           case 'save_data':
-            String key = message["key"];
-            String dataKey = message["data_key"];
-            if (dataKey == 'setting' || dataKey == 'settings') {
+            final key = scope.resolveSourceKey(message["key"]);
+            final dataKey = message["data_key"];
+            if (dataKey is! String) {
+              throw const JsIpcPolicyException(
+                'invalid_data_key',
+                'data_key must be a string.',
+              );
+            }
+            if (JsIpcScope.protectedDataKeys.contains(dataKey)) {
               throw "setting is not allowed to be saved";
             }
             var data = message["data"];
-            var source = ComicSource.find(key)!;
+            var source = ComicSource.find(key);
+            if (source == null) {
+              throw JsIpcPolicyException(
+                'source_not_found',
+                'Comic source "$key" was not found.',
+              );
+            }
             source.data[dataKey] = data;
             source.saveData();
           case 'delete_data':
-            String key = message["key"];
-            String dataKey = message["data_key"];
-            if (dataKey == 'setting' || dataKey == 'settings') {
+            final key = scope.resolveSourceKey(message["key"]);
+            final dataKey = message["data_key"];
+            if (dataKey is! String) {
+              throw const JsIpcPolicyException(
+                'invalid_data_key',
+                'data_key must be a string.',
+              );
+            }
+            if (JsIpcScope.protectedDataKeys.contains(dataKey)) {
               throw "setting is not allowed to be deleted";
             }
             var source = ComicSource.find(key);
@@ -177,13 +505,19 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
               message["type"],
             );
           case "cookie":
-            return handleCookieCallback(Map.from(message));
+            return handleCookieCallback(Map.from(message), scope: scope);
           case "uuid":
             return const Uuid().v1();
           case "load_setting":
-            String key = message["key"];
+            final key = scope.resolveSourceKey(message["key"]);
             String settingKey = message["setting_key"];
-            var source = ComicSource.find(key)!;
+            var source = ComicSource.find(key);
+            if (source == null) {
+              throw JsIpcPolicyException(
+                'source_not_found',
+                'Comic source "$key" was not found.',
+              );
+            }
             var savedSettings = source.data["settings"];
             if (savedSettings is Map && savedSettings[settingKey] != null) {
               return savedSettings[settingKey];
@@ -202,7 +536,15 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
             );
             return null;
           case "isLogged":
-            return ComicSource.find(message["key"])!.isLogged;
+            final key = scope.resolveSourceKey(message["key"]);
+            var source = ComicSource.find(key);
+            if (source == null) {
+              throw JsIpcPolicyException(
+                'source_not_found',
+                'Comic source "$key" was not found.',
+              );
+            }
+            return source.isLogged;
           // temporary solution for [setTimeout] function
           // TODO: implement [setTimeout] in quickjs project
           case "delay":
@@ -214,8 +556,10 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
           case "getPlatform":
             return Platform.operatingSystem;
           case "setClipboard":
+            scope.ensureClipboardAllowed(isWrite: true);
             return Clipboard.setData(ClipboardData(text: message["text"]));
           case "getClipboard":
+            scope.ensureClipboardAllowed(isWrite: false);
             return Future.sync(() async {
               var res = await Clipboard.getData(Clipboard.kTextPlain);
               return res?.text;
@@ -310,7 +654,9 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   }
 
   void dispose() {
-    _cache = null;
+    if (identical(_cache, this)) {
+      _cache = null;
+    }
     _closed = true;
     _engine?.close();
     _engine?.port.close();
@@ -391,22 +737,53 @@ mixin class _JSEngineApi {
     return null;
   }
 
-  dynamic handleCookieCallback(Map<String, dynamic> data) {
+  dynamic handleCookieCallback(Map<String, dynamic> data, {JsIpcScope? scope}) {
+    final effectiveScope = scope ?? const JsIpcScope();
     switch (data["function"]) {
       case "set":
-        _cookieJar!.saveFromResponse(
-          Uri.parse(data["url"]),
-          (data["cookies"] as List).map((e) {
-            var c = Cookie(e["name"], e["value"]);
-            if (e['domain'] != null) {
-              c.domain = e['domain'];
-            }
-            return c;
-          }).toList(),
-        );
+        final rawCookies = data["cookies"];
+        if (rawCookies is! List) {
+          throw const JsIpcPolicyException(
+            'invalid_cookies',
+            'cookies must be a list.',
+          );
+        }
+        final baseUri = effectiveScope.validateCookieUri(data["url"]);
+        final parsedCookies = <Cookie>[];
+        for (final entry in rawCookies) {
+          if (entry is! Map) {
+            throw const JsIpcPolicyException(
+              'invalid_cookies',
+              'Each cookie must be a map.',
+            );
+          }
+          final domain = entry['domain'];
+          if (domain != null && domain is! String) {
+            throw const JsIpcPolicyException(
+              'invalid_cookie_domain',
+              'Cookie domain must be a string.',
+            );
+          }
+          if (domain != null) {
+            effectiveScope.validateCookieUri(data["url"], cookieDomain: domain);
+          }
+          final c = Cookie(entry["name"], entry["value"]);
+          if (domain != null) {
+            c.domain = domain;
+          }
+          parsedCookies.add(c);
+        }
+        if (_cookieJar == null) {
+          throw StateError('Cookie jar is not initialized.');
+        }
+        _cookieJar!.saveFromResponse(baseUri, parsedCookies);
         return null;
       case "get":
-        var cookies = _cookieJar!.loadForRequest(Uri.parse(data["url"]));
+        final uri = effectiveScope.validateCookieUri(data["url"]);
+        if (_cookieJar == null) {
+          throw StateError('Cookie jar is not initialized.');
+        }
+        var cookies = _cookieJar!.loadForRequest(uri);
         return cookies
             .map(
               (e) => {
@@ -423,14 +800,20 @@ mixin class _JSEngineApi {
             )
             .toList();
       case "delete":
-        clearCookies([data["url"]]);
+        final uri = effectiveScope.validateCookieUri(data["url"]);
+        if (_cookieJar == null) {
+          throw StateError('Cookie jar is not initialized.');
+        }
+        _cookieJar!.deleteUri(uri);
         return null;
     }
   }
 
-  void clearCookies(List<String> domains) async {
+  void clearCookies(List<String> domains, {JsIpcScope? scope}) async {
     for (var domain in domains) {
-      var uri = Uri.tryParse(domain);
+      final uri = scope != null
+          ? scope.validateCookieUri(domain)
+          : Uri.tryParse(domain);
       if (uri == null) continue;
       _cookieJar!.deleteUri(uri);
     }

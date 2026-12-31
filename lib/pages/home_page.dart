@@ -222,7 +222,7 @@ class _RandomComicAction extends StatelessWidget {
         );
       },
     );
-    if (!submitted) return;
+    if (!submitted || !context.mounted) return;
     final comic = result;
     if (comic == null) {
       context.showMessage(message: 'No random comic candidate'.tl);
@@ -834,6 +834,7 @@ class _LocalState extends State<_Local> {
   late int count;
 
   void onLocalComicsChange() {
+    if (!mounted) return;
     setState(() {
       local = LocalManager().getRecent();
       count = LocalManager().count;
@@ -1130,13 +1131,17 @@ class _ImportComicsWidgetState extends State<_ImportComicsWidget> {
 
   void selectAndImport() async {
     if (loading) return;
-    height = key.currentContext!.size!.height;
+    final size = key.currentContext?.size;
+    if (size != null) {
+      height = size.height;
+    }
 
     setState(() {
       loading = true;
     });
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context);
+    var removedRoute = false;
     var importer = ImportComic(
       selectedFolder: selectedFolder,
       copyToLocal: copyToLocalFolder,
@@ -1144,6 +1149,7 @@ class _ImportComicsWidgetState extends State<_ImportComicsWidget> {
         if (_dismissedBeforeStart) return false;
         _started = true;
         if (mounted && route != null && route.isActive) {
+          removedRoute = true;
           navigator.removeRoute(route);
         }
         return true;
@@ -1162,8 +1168,10 @@ class _ImportComicsWidgetState extends State<_ImportComicsWidget> {
     };
     if (!mounted) return;
     if (result) {
-      context.pop();
-    } else {
+      if (!removedRoute && route != null && route.isActive) {
+        navigator.removeRoute(route);
+      }
+    } else if (!removedRoute) {
       setState(() {
         loading = false;
       });
@@ -1530,7 +1538,9 @@ class _ImageFavoritesState extends State<ImageFavorites> {
           displayType = type;
         });
         await Future.delayed(const Duration(milliseconds: 20));
+        if (!mounted) return;
         var scrollController = ScrollState.of(context).controller;
+        if (!scrollController.hasClients) return;
         scrollController.animateTo(
           scrollController.position.maxScrollExtent,
           duration: const Duration(milliseconds: 200),

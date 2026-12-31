@@ -292,6 +292,10 @@ class AppTabBar extends StatefulWidget {
 class _AppTabBarState extends State<AppTabBar> {
   late TabController _controller;
 
+  TabController? _subscribedController;
+
+  Animation<double>? _subscribedAnimation;
+
   late List<GlobalKey> keys;
 
   static const _kTabHeight = 48.0;
@@ -314,8 +318,21 @@ class _AppTabBarState extends State<AppTabBar> {
     super.initState();
   }
 
+  void _attachController(TabController controller) {
+    if (_subscribedController != controller) {
+      _subscribedAnimation?.removeListener(onTabChanged);
+      _subscribedController = controller;
+      _subscribedAnimation = controller.animation;
+      _subscribedAnimation?.addListener(onTabChanged);
+    }
+  }
+
   @override
   void dispose() {
+    _subscribedAnimation?.removeListener(onTabChanged);
+    _subscribedAnimation = null;
+    _subscribedController = null;
+    scrollController.dispose();
     super.dispose();
   }
 
@@ -333,14 +350,14 @@ class _AppTabBarState extends State<AppTabBar> {
         prevIndex < widget.tabs.length) {
       _controller.index = prevIndex;
     }
-    _controller.animation!.addListener(onTabChanged);
+    _attachController(_controller);
   }
 
   @override
   void didUpdateWidget(covariant AppTabBar oldWidget) {
     if (widget.controller != oldWidget.controller) {
       _controller = widget.controller ?? DefaultTabController.of(context);
-      _controller.animation!.addListener(onTabChanged);
+      _attachController(_controller);
       initPainter();
     }
     super.didUpdateWidget(oldWidget);
@@ -416,6 +433,7 @@ class _AppTabBarState extends State<AppTabBar> {
   int? previousIndex;
 
   void onTabChanged() {
+    if (!mounted) return;
     final int i = _controller.index;
     if (i == previousIndex) {
       return;
@@ -427,8 +445,14 @@ class _AppTabBarState extends State<AppTabBar> {
 
   void updateScrollOffset(int i) {
     // try to scroll to center the tab
-    final RenderBox tabBarBox =
-        tabBarKey.currentContext!.findRenderObject() as RenderBox;
+    final ctx = tabBarKey.currentContext;
+    if (ctx == null || !scrollController.hasClients) {
+      return;
+    }
+    if (i < 0 || i + 1 >= offsets.length) {
+      return;
+    }
+    final RenderBox tabBarBox = ctx.findRenderObject() as RenderBox;
     final double tabLeft = offsets[i];
     final double tabRight = offsets[i + 1];
     final double tabWidth = tabRight - tabLeft;
@@ -620,9 +644,12 @@ class TabViewBody extends StatefulWidget {
 class _TabViewBodyState extends State<TabViewBody> {
   late TabController _controller;
 
+  TabController? _subscribedController;
+
   int _currentIndex = 0;
 
   void updateIndex() {
+    if (!mounted) return;
     if (_controller.index != _currentIndex) {
       setState(() {
         _currentIndex = _controller.index;
@@ -630,18 +657,36 @@ class _TabViewBodyState extends State<TabViewBody> {
     }
   }
 
+  void _attachController(TabController controller) {
+    if (_subscribedController != controller) {
+      _subscribedController?.removeListener(updateIndex);
+      _subscribedController = controller;
+      _subscribedController?.addListener(updateIndex);
+    }
+    _currentIndex = controller.index;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _controller = widget.controller ?? DefaultTabController.of(context);
-    _currentIndex = _controller.index;
-    _controller.addListener(updateIndex);
+    _attachController(_controller);
+  }
+
+  @override
+  void didUpdateWidget(covariant TabViewBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      _controller = widget.controller ?? DefaultTabController.of(context);
+      _attachController(_controller);
+    }
   }
 
   @override
   void dispose() {
+    _subscribedController?.removeListener(updateIndex);
+    _subscribedController = null;
     super.dispose();
-    _controller.removeListener(updateIndex);
   }
 
   @override
@@ -714,6 +759,15 @@ class _SliverSearchBarState extends State<SliverSearchBar>
     _controller._state = this;
     _editingController = TextEditingController(text: _controller.currentText);
     super.initState();
+  }
+
+  @override
+  void dispose() {
+    if (identical(_controller._state, this)) {
+      _controller._state = null;
+    }
+    _editingController.dispose();
+    super.dispose();
   }
 
   @override
@@ -893,6 +947,9 @@ class _SearchBarState extends State<AppSearchBar> with _SearchBarMixin {
 
   @override
   void dispose() {
+    if (identical(_controller._state, this)) {
+      _controller._state = null;
+    }
     _editingController.dispose();
     super.dispose();
   }

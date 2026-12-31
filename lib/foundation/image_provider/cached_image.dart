@@ -39,12 +39,14 @@ class CachedImageProvider
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
     final isLocalFile = url.startsWith("file://");
+    bool acquired = false;
     if (!isLocalFile) {
-      while (loadingCount > _kMaxLoadingCount) {
+      while (loadingCount >= _kMaxLoadingCount) {
         await Future.delayed(const Duration(milliseconds: 100));
         checkStop();
       }
       loadingCount++;
+      acquired = true;
     }
     try {
       if (isLocalFile) {
@@ -81,7 +83,7 @@ class CachedImageProvider
       rethrow;
     }
     finally {
-      if (!isLocalFile) {
+      if (acquired) {
         loadingCount--;
       }
     }

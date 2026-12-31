@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Cookie;
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
@@ -37,10 +38,14 @@ Future<void> _initializeRHttp() async {
 class MyLogInterceptor implements Interceptor {
   static const _sensitiveNames = {
     'authorization',
+    'proxy-authorization',
     'cookie',
     'set-cookie',
+    'set-cookie2',
     'password',
     'passwd',
+    'pwd',
+    'pass',
     'token',
     'access_token',
     'refresh_token',
@@ -49,17 +54,36 @@ class MyLogInterceptor implements Interceptor {
     'signature',
     'x-auth-signature',
     'x-auth-timestamp',
+    'api_key',
+    'apikey',
+    'x-api-key',
+    'session',
+    'sessionid',
+    'session_id',
+    'sid',
+    'credential',
+    'credentials',
+    'bearer',
+    'jwt',
+    'auth',
     'umstring',
     'deviceinfo',
     'pseudoid',
   };
 
-  static bool _isSensitive(String key) =>
-      _sensitiveNames.contains(key.toLowerCase()) ||
-      key.toLowerCase().contains('token') ||
-      key.toLowerCase().contains('signature') ||
-      key.toLowerCase().contains('password') ||
-      key.toLowerCase().contains('secret');
+  static bool _isSensitive(String key) {
+    final lower = key.toLowerCase();
+    return _sensitiveNames.contains(lower) ||
+        lower.contains('token') ||
+        lower.contains('signature') ||
+        lower.contains('password') ||
+        lower.contains('passwd') ||
+        lower.contains('secret') ||
+        lower.contains('api_key') ||
+        lower.contains('apikey') ||
+        lower.contains('session') ||
+        lower.contains('credential');
+  }
 
   static String _safeUri(Uri uri) {
     final query = <String, String>{};
@@ -84,9 +108,65 @@ class MyLogInterceptor implements Interceptor {
     ),
   );
 
+  static String _redactString(String input) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return input;
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        return jsonEncode(_safeValue(decoded));
+      } catch (_) {
+        // Fall through to form-encoded / truncation handling.
+      }
+    }
+    if (input.contains('=')) {
+      final parts = input.split('&');
+      final hasKeyValue = parts.any((part) => part.contains('='));
+      if (hasKeyValue) {
+        var redacted = false;
+        final safeParts = parts.map((part) {
+          final eq = part.indexOf('=');
+          if (eq <= 0) return part;
+          final rawKey = part.substring(0, eq);
+          String decodedKey;
+          try {
+            decodedKey = Uri.decodeQueryComponent(rawKey);
+          } catch (_) {
+            decodedKey = rawKey;
+          }
+          if (_isSensitive(decodedKey)) {
+            redacted = true;
+            return '$rawKey=********';
+          }
+          return part;
+        }).toList();
+        if (redacted) {
+          final joined = safeParts.join('&');
+          return joined.length > 4096 ? '${joined.substring(0, 4096)}…' : joined;
+        }
+      }
+    }
+    return input.length > 4096 ? '${input.substring(0, 4096)}…' : input;
+  }
+
+  static Object? safeValue(Object? value) => _safeValue(value);
+
   static Object? _safeValue(Object? value) {
     if (value is Map<Object?, Object?>) return _safeMap(value);
     if (value is List) return value.map(_safeValue).toList();
+    if (value is FormData) {
+      return {
+        'fields': value.fields
+            .map(
+              (entry) =>
+                  '${entry.key}=${_isSensitive(entry.key) ? '********' : entry.value}',
+            )
+            .toList(),
+        'files': value.files.map((entry) => entry.key).toList(),
+      };
+    }
+    if (value is String) return _redactString(value);
     final string = value?.toString() ?? 'null';
     return string.length > 4096 ? '${string.substring(0, 4096)}…' : string;
   }
@@ -350,8 +430,138 @@ class AppDio extends DioForNative {
 }
 
 class RHttpAdapter implements HttpClientAdapter {
+  static const extraRedirectSetCookies = '_venera_redirect_set_cookies';
+  static const _redirectStatusCodes = {301, 302, 303, 307, 308};
+
   static String? _clientSettingsKey;
   static Future<rhttp.RhttpClient>? _sharedClient;
+
+  static bool _hasHeader(Map<String, dynamic> headers, String name) {
+    final lower = name.toLowerCase();
+    return headers.keys.any((key) => key.toLowerCase() == lower);
+  }
+
+  static void _removeHeaderCaseInsensitive(
+    Map<String, dynamic> headers,
+    String name,
+  ) {
+    final lower = name.toLowerCase();
+    headers.removeWhere((key, _) => key.toLowerCase() == lower);
+  }
+
+  static String? _getHeaderCaseInsensitive(
+    Map<String, dynamic> headers,
+    String name,
+  ) {
+    final lower = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == lower) {
+        return entry.value?.toString();
+      }
+    }
+    return null;
+  }
+
+  static bool _isSameOrigin(Uri a, Uri b) {
+    int effectivePort(Uri uri) => uri.hasPort
+        ? uri.port
+        : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
+    return a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+        a.host.toLowerCase() == b.host.toLowerCase() &&
+        effectivePort(a) == effectivePort(b);
+  }
+
+  static bool _cookiePathMatches(Uri uri, String? cookiePath) {
+    if (cookiePath == null || cookiePath == '/' || cookiePath == uri.path) {
+      return true;
+    }
+    if (cookiePath.endsWith('/')) {
+      return uri.path.startsWith(cookiePath);
+    }
+    return uri.path.startsWith('$cookiePath/');
+  }
+
+  static void _mergeRedirectCookies(
+    Map<String, dynamic> headers,
+    Uri sourceUri,
+    Uri nextUri,
+    List<String> setCookies,
+  ) {
+    final existing = _getHeaderCaseInsensitive(headers, 'cookie');
+    final cookieMap = <String, String>{};
+    if (existing != null && existing.isNotEmpty) {
+      for (final part in existing.split(';')) {
+        final trimmed = part.trim();
+        final eq = trimmed.indexOf('=');
+        if (eq > 0) {
+          cookieMap[trimmed.substring(0, eq).trim()] = trimmed
+              .substring(eq + 1)
+              .trim();
+        }
+      }
+    }
+    final now = DateTime.now();
+    final nextHost = nextUri.host.toLowerCase();
+    for (final raw in setCookies) {
+      Cookie cookie;
+      try {
+        cookie = Cookie.fromSetCookieValue(raw);
+      } catch (_) {
+        continue;
+      }
+      final hasDomain = cookie.domain != null && cookie.domain!.isNotEmpty;
+      final domainName = hasDomain
+          ? cookie.domain!.replaceFirst(RegExp(r'^\.'), '').toLowerCase()
+          : sourceUri.host.toLowerCase();
+      if (hasDomain &&
+          (!CookieJarSql.isValidCookieDomain(domainName) ||
+              (domainName != nextHost && !nextHost.endsWith('.$domainName')))) {
+        continue;
+      }
+      if (!hasDomain && domainName != nextHost) {
+        continue;
+      }
+      if (cookie.secure && nextUri.scheme.toLowerCase() != 'https') {
+        continue;
+      }
+      if (!_cookiePathMatches(nextUri, cookie.path)) {
+        continue;
+      }
+      final expired =
+          (cookie.maxAge != null && cookie.maxAge! <= 0) ||
+          (cookie.expires != null && cookie.expires!.isBefore(now));
+      if (expired) {
+        cookieMap.remove(cookie.name);
+      } else {
+        cookieMap[cookie.name] = cookie.value;
+      }
+    }
+    _removeHeaderCaseInsensitive(headers, 'cookie');
+    if (cookieMap.isNotEmpty) {
+      headers['cookie'] = cookieMap.entries
+          .map((e) => '${e.key}=${e.value}')
+          .join('; ');
+    }
+  }
+
+  static void _discardRedirectBody(
+    Stream<Uint8List> body,
+    rhttp.CancelToken cancelToken,
+  ) {
+    var drained = 0;
+    StreamSubscription<Uint8List>? subscription;
+    subscription = body.listen(
+      (chunk) {
+        drained += chunk.length;
+        if (drained > 64 * 1024) {
+          _cancelRequest(cancelToken);
+          _cancelStream(subscription);
+        }
+      },
+      onError: (Object _) {},
+      cancelOnError: true,
+    );
+  }
 
   Future<rhttp.RhttpClient> _getClient() async {
     final proxy = await getProxy();
@@ -373,7 +583,7 @@ class RHttpAdapter implements HttpClientAdapter {
       proxySettings: proxy == null
           ? const rhttp.ProxySettings.noProxy()
           : rhttp.ProxySettings.proxy(proxy),
-      redirectSettings: const rhttp.RedirectSettings.limited(5),
+      redirectSettings: const rhttp.RedirectSettings.none(),
       timeoutSettings: const rhttp.TimeoutSettings(
         connectTimeout: Duration(seconds: 15),
         keepAliveTimeout: Duration(seconds: 60),
@@ -430,17 +640,17 @@ class RHttpAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     await ensureRHttpInitialized();
-    if (options.headers['User-Agent'] == null &&
-        options.headers['user-agent'] == null) {
-      options.headers['User-Agent'] = "venera/v${App.version}";
+    final currentHeaders = Map<String, dynamic>.from(options.headers);
+    if (!_hasHeader(currentHeaders, 'user-agent')) {
+      currentHeaders['User-Agent'] = "venera/v${App.version}";
     }
 
-    final cancelToken = rhttp.CancelToken();
+    var activeCancelToken = rhttp.CancelToken();
     var cancelled = false;
     var sendTimedOut = false;
     final cancellation = cancelFuture?.then((_) {
       cancelled = true;
-      _cancelRequest(cancelToken);
+      _cancelRequest(activeCancelToken);
     });
 
     final requestSent = Completer<void>();
@@ -473,88 +683,188 @@ class RHttpAdapter implements HttpClientAdapter {
         () {
           sendTimedOut = true;
           if (!requestSent.isCompleted) requestSent.complete();
-          _cancelRequest(cancelToken);
+          _cancelRequest(activeCancelToken);
         },
       );
     }
 
-    final Future<rhttp.HttpResponse> request = () async {
-      final client = await _getClient();
-      return client.request(
-        method: rhttp.HttpMethod(options.method),
-        url: options.uri.toString(),
-        expectBody: rhttp.HttpExpectBody.stream,
-        body: bodyStream == null ? null : rhttp.HttpBody.stream(bodyStream),
-        headers: rhttp.HttpHeaders.rawMap(
-          Map.fromEntries(
-            options.headers.entries.map(
-              (e) => MapEntry(e.key, e.value.toString().trim()),
+    final redirects = <RedirectRecord>[];
+    final redirectSetCookies = <MapEntry<Uri, List<String>>>[];
+    var currentUri = options.uri;
+    var currentMethod = options.method.toUpperCase();
+    var currentBodyStream = bodyStream;
+    final maxRedirects = options.followRedirects
+        ? (options.maxRedirects >= 0 ? options.maxRedirects : 5)
+        : 0;
+
+    while (true) {
+      if (cancelled) {
+        throw DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'Request cancelled',
+        );
+      }
+      final hopCancelToken = rhttp.CancelToken();
+      activeCancelToken = hopCancelToken;
+      final hopBodyStream = currentBodyStream;
+
+      final Future<rhttp.HttpResponse> request = () async {
+        final client = await _getClient();
+        return client.request(
+          method: rhttp.HttpMethod(currentMethod),
+          url: currentUri.toString(),
+          expectBody: rhttp.HttpExpectBody.stream,
+          body: hopBodyStream == null
+              ? null
+              : rhttp.HttpBody.stream(hopBodyStream),
+          headers: rhttp.HttpHeaders.rawMap(
+            Map.fromEntries(
+              currentHeaders.entries.map(
+                (e) => MapEntry(e.key, e.value.toString().trim()),
+              ),
             ),
           ),
-        ),
-        cancelToken: cancelToken,
-      );
-    }();
-    request.then<void>(
-      (_) => stopBodyStream?.call(),
-      onError: (Object _, StackTrace __) => stopBodyStream?.call(),
-    );
+          cancelToken: hopCancelToken,
+        );
+      }();
+      if (hopBodyStream != null) {
+        request.then<void>(
+          (_) => stopBodyStream?.call(),
+          onError: (Object _, StackTrace __) => stopBodyStream?.call(),
+        );
+      }
 
-    rhttp.HttpResponse res;
-    try {
-      res = await _awaitTransportResponse(
-        request,
-        requestSent: requestSent.future,
-        options: options,
-        cancelFuture: cancellation,
-        cancelToken: cancelToken,
+      rhttp.HttpResponse res;
+      try {
+        res = await _awaitTransportResponse(
+          request,
+          requestSent: requestSent.future,
+          options: options,
+          cancelFuture: cancellation,
+          cancelToken: hopCancelToken,
+        );
+      } catch (error, stackTrace) {
+        if (sendTimedOut) {
+          Error.throwWithStackTrace(
+            DioException.sendTimeout(
+              timeout: sendTimeout!,
+              requestOptions: options,
+            ),
+            stackTrace,
+          );
+        }
+        if (cancelled) {
+          Error.throwWithStackTrace(
+            DioException.requestCancelled(
+              requestOptions: options,
+              reason: 'Request cancelled',
+            ),
+            stackTrace,
+          );
+        }
+        rethrow;
+      }
+      if (res is! rhttp.HttpStreamResponse) {
+        throw Exception("Invalid response type: ${res.runtimeType}");
+      }
+      var headers = <String, List<String>>{};
+      for (var entry in res.headers) {
+        var key = entry.$1.toLowerCase();
+        headers[key] ??= [];
+        headers[key]!.add(entry.$2);
+      }
+
+      final locationValues = headers['location'];
+      final rawLocation = (locationValues != null && locationValues.isNotEmpty)
+          ? locationValues.first.trim()
+          : '';
+      final canRedirect =
+          _redirectStatusCodes.contains(res.statusCode) &&
+          rawLocation.isNotEmpty &&
+          redirects.length < maxRedirects;
+      if (canRedirect) {
+        Uri? nextUri;
+        try {
+          nextUri = currentUri.resolve(rawLocation);
+        } catch (_) {
+          nextUri = null;
+        }
+        final scheme = nextUri?.scheme.toLowerCase();
+        if (nextUri != null && (scheme == 'http' || scheme == 'https')) {
+          String nextMethod;
+          if (res.statusCode == 303) {
+            nextMethod = 'GET';
+          } else if ((res.statusCode == 301 || res.statusCode == 302) &&
+              currentMethod == 'POST') {
+            nextMethod = 'GET';
+          } else {
+            nextMethod = currentMethod;
+          }
+          final preserveBody =
+              (res.statusCode == 307 || res.statusCode == 308) &&
+              hopBodyStream != null;
+          if (!preserveBody) {
+            final setCookies = headers['set-cookie'];
+            if (setCookies != null && setCookies.isNotEmpty) {
+              redirectSetCookies.add(
+                MapEntry(currentUri, List<String>.from(setCookies)),
+              );
+            }
+            if (!_isSameOrigin(currentUri, nextUri)) {
+              _removeHeaderCaseInsensitive(currentHeaders, 'authorization');
+              _removeHeaderCaseInsensitive(
+                currentHeaders,
+                'proxy-authorization',
+              );
+              _removeHeaderCaseInsensitive(currentHeaders, 'cookie');
+              _removeHeaderCaseInsensitive(currentHeaders, 'host');
+            } else if (setCookies != null && setCookies.isNotEmpty) {
+              _mergeRedirectCookies(
+                currentHeaders,
+                currentUri,
+                nextUri,
+                setCookies,
+              );
+            }
+            if (nextMethod != currentMethod ||
+                nextMethod == 'GET' ||
+                nextMethod == 'HEAD') {
+              currentBodyStream = null;
+              _removeHeaderCaseInsensitive(currentHeaders, 'content-length');
+              _removeHeaderCaseInsensitive(currentHeaders, 'content-type');
+              _removeHeaderCaseInsensitive(currentHeaders, 'transfer-encoding');
+            }
+            _discardRedirectBody(res.body, hopCancelToken);
+            redirects.add(RedirectRecord(res.statusCode, nextMethod, nextUri));
+            currentUri = nextUri;
+            currentMethod = nextMethod;
+            continue;
+          }
+        }
+      }
+
+      final receiveTimeout = options.receiveTimeout;
+      final responseStream = _hasTimeout(receiveTimeout)
+          ? _withReceiveIdleTimeout(
+              res.body,
+              receiveTimeout!,
+              options,
+              hopCancelToken,
+            )
+          : res.body;
+      final responseBody = ResponseBody(
+        responseStream,
+        res.statusCode,
+        statusMessage: _getStatusMessage(res.statusCode),
+        isRedirect: redirects.isNotEmpty,
+        redirects: redirects,
+        headers: headers,
       );
-    } catch (error, stackTrace) {
-      if (sendTimedOut) {
-        Error.throwWithStackTrace(
-          DioException.sendTimeout(
-            timeout: sendTimeout!,
-            requestOptions: options,
-          ),
-          stackTrace,
-        );
+      if (redirectSetCookies.isNotEmpty) {
+        responseBody.extra[extraRedirectSetCookies] = redirectSetCookies;
       }
-      if (cancelled) {
-        Error.throwWithStackTrace(
-          DioException.requestCancelled(
-            requestOptions: options,
-            reason: 'Request cancelled',
-          ),
-          stackTrace,
-        );
-      }
-      rethrow;
+      return responseBody;
     }
-    if (res is! rhttp.HttpStreamResponse) {
-      throw Exception("Invalid response type: ${res.runtimeType}");
-    }
-    var headers = <String, List<String>>{};
-    for (var entry in res.headers) {
-      var key = entry.$1.toLowerCase();
-      headers[key] ??= [];
-      headers[key]!.add(entry.$2);
-    }
-    final receiveTimeout = options.receiveTimeout;
-    final responseStream = _hasTimeout(receiveTimeout)
-        ? _withReceiveIdleTimeout(
-            res.body,
-            receiveTimeout!,
-            options,
-            cancelToken,
-          )
-        : res.body;
-    return ResponseBody(
-      responseStream,
-      res.statusCode,
-      statusMessage: _getStatusMessage(res.statusCode),
-      isRedirect: false,
-      headers: headers,
-    );
   }
 
   static bool _hasTimeout(Duration? timeout) =>

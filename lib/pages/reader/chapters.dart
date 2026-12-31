@@ -36,6 +36,12 @@ class _ChaptersViewState extends State<_ChaptersView> {
   }
 
   @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     var chapters = widget.reader.widget.chapters!;
     final visible = widget.reader.chapterOrder.apply(
@@ -121,38 +127,44 @@ class _GroupedChaptersViewState extends State<_GroupedChaptersView>
     super.initState();
     int index = 0;
     int epIndex = widget.reader.chapter - 1;
-    while (epIndex >= 0) {
+    if (epIndex < 0) epIndex = 0;
+    while (index < chapters.groupCount - 1 &&
+        epIndex >= chapters.getGroupByIndex(index).length) {
       epIndex -= chapters.getGroupByIndex(index).length;
       index++;
     }
+    final safeGroupIndex = chapters.groupCount > 0
+        ? index.clamp(0, chapters.groupCount - 1)
+        : 0;
     tabController = TabController(
       length: chapters.groups.length,
       vsync: this,
-      initialIndex: index - 1,
+      initialIndex: safeGroupIndex,
     );
-    initialGroupName = chapters.groups.elementAt(index - 1);
-    var epIndexAtGroup = widget.reader.chapter - 1;
-    for (var i = 0; i < index - 1; i++) {
-      epIndexAtGroup -= chapters.getGroupByIndex(i).length;
-    }
-    final group = chapters.getGroupByIndex(index - 1);
+    initialGroupName = chapters.groups.elementAt(safeGroupIndex);
+    final group = chapters.getGroupByIndex(safeGroupIndex);
     final ordered = widget.reader.chapterOrder.apply(
       ChapterVisibility.grouped(
         chapters,
         hideDuplicates: appdata.settings['hideDuplicateChapters'] == true,
-      )[index - 1],
+      )[safeGroupIndex],
       group.values,
     );
+    final scrollIndex = ordered.indexOf(epIndex);
     _scrollController = ScrollController(
-      initialScrollOffset: (ordered.indexOf(epIndexAtGroup) * 48.0).clamp(
-        0,
-        double.infinity,
-      ),
+      initialScrollOffset: scrollIndex > 0 ? scrollIndex * 48.0 : 0.0,
     );
     var local = LocalManager().find(widget.reader.cid, widget.reader.type);
     if (local != null) {
       downloaded = local.downloadedChapters;
     }
+  }
+
+  @override
+  void dispose() {
+    tabController.dispose();
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override

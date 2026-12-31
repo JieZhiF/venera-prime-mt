@@ -113,9 +113,11 @@ class _CustomSliderState extends State<CustomSlider> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final theme = _SliderDefaultsM3(context);
+    final range = widget.max - widget.min;
+    final ratio = range > 0 ? ((value - widget.min) / range).clamp(0.0, 1.0) : 0.0;
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
-      child: widget.max - widget.min > 0 ? LayoutBuilder(
+      child: range > 0 && widget.divisions > 0 ? LayoutBuilder(
         builder: (context, constraints) => MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
@@ -126,18 +128,23 @@ class _CustomSliderState extends State<CustomSlider> {
                 dx = constraints.maxWidth - dx;
               }
               var gap = constraints.maxWidth / widget.divisions;
-              var gapValue = (widget.max - widget.min)  / widget.divisions;
-              widget.onChanged.call((dx / gap).round() * gapValue + widget.min);
+              var gapValue = range / widget.divisions;
+              if (gap <= 0) return;
+              final next = ((dx / gap).round() * gapValue + widget.min)
+                  .clamp(widget.min, widget.max);
+              widget.onChanged.call(next);
             },
             onHorizontalDragUpdate: (details){
               var dx = details.localPosition.dx.clamp(0.0, constraints.maxWidth);
-              if(dx > constraints.maxWidth || dx < 0)  return;
               if(widget.reversed){
                 dx = constraints.maxWidth - dx;
               }
               var gap = constraints.maxWidth / widget.divisions;
-              var gapValue = (widget.max - widget.min)  / widget.divisions;
-              widget.onChanged.call((dx / gap).round() * gapValue + widget.min);
+              var gapValue = range / widget.divisions;
+              if (gap <= 0) return;
+              final next = ((dx / gap).round() * gapValue + widget.min)
+                  .clamp(widget.min, widget.max);
+              widget.onChanged.call(next);
             },
             child: SizedBox(
               height: 24,
@@ -187,7 +194,7 @@ class _CustomSliderState extends State<CustomSlider> {
                           right: widget.reversed ? 0 : null,
                           child: Center(
                             child: Container(
-                              width: constraints.maxWidth * ((value - widget.min) / (widget.max - widget.min)),
+                              width: constraints.maxWidth * ratio,
                               height: 8,
                               decoration: BoxDecoration(
                                   color: theme.activeTrackColor,
@@ -199,8 +206,8 @@ class _CustomSliderState extends State<CustomSlider> {
                       Positioned(
                         top: 0,
                         bottom: 0,
-                        left: widget.reversed ? null : constraints.maxWidth * ((value - widget.min) / (widget.max - widget.min))-11,
-                        right: !widget.reversed ? null : constraints.maxWidth * ((value - widget.min) / (widget.max - widget.min))-11,
+                        left: widget.reversed ? null : constraints.maxWidth * ratio - 11,
+                        right: !widget.reversed ? null : constraints.maxWidth * ratio - 11,
                         child: Center(
                           child: Container(
                             width: 22,

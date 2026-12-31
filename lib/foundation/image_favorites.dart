@@ -395,16 +395,22 @@ class ImageFavoriteManager with ChangeNotifier {
   }
 
   static Future<ImageFavoritesComputed> computeImageFavorites() {
-    var token = ServicesBinding.rootIsolateToken!;
     var count = ImageFavoriteManager().length;
     if (count == 0) {
       return Future.value(ImageFavoritesComputed([], [], [], 0));
     } else if (count > 100) {
-      return Isolate.run(() async {
-        BackgroundIsolateBinaryMessenger.ensureInitialized(token);
-        await App.init();
-        await HistoryManager().init();
-        return _computeImageFavorites();
+      final dbPath = '${App.dataPath}/history.db';
+      return Isolate.run(() {
+        final db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+        try {
+          final rows = db.select('select * from image_favorites;');
+          final comics = rows
+              .map((row) => ImageFavoritesComic.fromRow(row))
+              .toList();
+          return _computeImageFavoritesFromComics(comics);
+        } finally {
+          db.dispose();
+        }
       });
     } else {
       return Future.value(_computeImageFavorites());
@@ -412,9 +418,13 @@ class ImageFavoriteManager with ChangeNotifier {
   }
 
   static ImageFavoritesComputed _computeImageFavorites() {
-    const maxLength = 20;
+    return _computeImageFavoritesFromComics(ImageFavoriteManager().getAll());
+  }
 
-    var comics = ImageFavoriteManager().getAll();
+  static ImageFavoritesComputed _computeImageFavoritesFromComics(
+    List<ImageFavoritesComic> comics,
+  ) {
+    const maxLength = 20;
     // 去掉这些没有意义的标签
     const List<String> exceptTags = [
       '連載中',

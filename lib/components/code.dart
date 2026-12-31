@@ -35,16 +35,38 @@ class _CodeEditorState extends State<CodeEditor> {
     lineCount = calculateLineCount(widget.initialValue ?? '');
   }
 
+  Brightness? _initializedBrightness;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focusNode.dispose();
+    horizontalScrollController.dispose();
+    verticalScrollController.dispose();
+    super.dispose();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    future = _controller.init(context.brightness);
+    final brightness = context.brightness;
+    if (_initializedBrightness != brightness) {
+      _initializedBrightness = brightness;
+      future = _controller.init(brightness);
+    }
   }
 
   void handleTab() {
-    var text = _controller.text;
-    var start = _controller.selection.start;
-    var end = _controller.selection.end;
+    final selection = _controller.selection;
+    final text = _controller.text;
+    if (!selection.isValid ||
+        selection.start < 0 ||
+        selection.end < selection.start ||
+        selection.end > text.length) {
+      return;
+    }
+    var start = selection.start;
+    var end = selection.end;
     _controller.text = '${text.substring(0, start)}    ${text.substring(end)}';
     _controller.selection = TextSelection.collapsed(offset: start + 4);
   }

@@ -39,16 +39,24 @@ class _CommentsPageState extends State<CommentsPage> {
   int? maxPage;
   var controller = TextEditingController();
   bool sending = false;
+  bool _isLoadingMore = false;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
 
   void firstLoad() async {
     var res = await widget.source.commentsLoader!(
         widget.data.comicId, widget.data.subId, 1, widget.replyComment?.id);
+    if (!mounted) return;
     if (res.error) {
       setState(() {
         _error = res.errorMessage;
         _loading = false;
       });
-    } else if (mounted) {
+    } else {
       var filteredComments = res.data.where((c) => !_shouldBlockComment(c)).toList();
       setState(() {
         _comments = filteredComments;
@@ -59,23 +67,31 @@ class _CommentsPageState extends State<CommentsPage> {
   }
 
   void loadMore() async {
-    var res = await widget.source.commentsLoader!(
-      widget.data.comicId,
-      widget.data.subId,
-      _page + 1,
-      widget.replyComment?.id,
-    );
-    if (res.error) {
-      context.showMessage(message: res.errorMessage ?? "Unknown Error".tl);
-    } else {
-      var filteredComments = res.data.where((c) => !_shouldBlockComment(c)).toList();
-      setState(() {
-        _comments!.addAll(filteredComments);
-        _page++;
-        if (maxPage == null && res.data.isEmpty) {
-          maxPage = _page;
-        }
-      });
+    if (_isLoadingMore) return;
+    _isLoadingMore = true;
+    try {
+      var res = await widget.source.commentsLoader!(
+        widget.data.comicId,
+        widget.data.subId,
+        _page + 1,
+        widget.replyComment?.id,
+      );
+      if (!mounted) return;
+      if (res.error) {
+        context.showMessage(message: res.errorMessage ?? "Unknown Error".tl);
+      } else {
+        var filteredComments =
+            res.data.where((c) => !_shouldBlockComment(c)).toList();
+        setState(() {
+          _comments!.addAll(filteredComments);
+          _page++;
+          if (maxPage == null && res.data.isEmpty) {
+            maxPage = _page;
+          }
+        });
+      }
+    } finally {
+      _isLoadingMore = false;
     }
   }
 
@@ -245,6 +261,7 @@ class _CommentsPageState extends State<CommentsPage> {
                       widget.data.subId,
                       controller.text,
                       widget.replyComment?.id);
+                  if (!mounted) return;
                   if (!b.error) {
                     controller.text = "";
                     setState(() {
@@ -438,6 +455,7 @@ class _CommentTileState extends State<_CommentTile> {
             widget.comment.id!,
             !isLiked,
           );
+          if (!mounted) return;
           if (res.success) {
             isLiked = !isLiked;
             likes += isLiked ? 1 : -1;
@@ -496,6 +514,7 @@ class _CommentTileState extends State<_CommentTile> {
       isUp,
       isCancel,
     );
+    if (!mounted) return;
     if (res.success) {
       if (isCancel) {
         voteStatus = 0;

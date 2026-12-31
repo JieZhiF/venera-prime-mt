@@ -46,7 +46,9 @@ class TimeRange {
       return TimeRange.all;
     }
     final parts = str.split(":");
-    if (parts.length != 2 || !parts[0].isInt || !parts[1].isInt) {
+    if (parts.length != 2 ||
+        (parts[0] != "null" && !parts[0].isInt) ||
+        !parts[1].isInt) {
       return TimeRange.all;
     }
     final end = parts[0] == "null"

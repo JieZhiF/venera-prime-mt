@@ -9,6 +9,7 @@ import 'package:venera/utils/file_type.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/natural_sort.dart';
 import 'package:venera/utils/archive_security.dart';
+import 'package:venera/utils/atomic_file.dart';
 import 'package:venera/utils/temp_cleanup.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
@@ -399,77 +400,103 @@ abstract class CBZ {
     );
   }
 
+  static String _safeImageExtension(String imagePath) {
+    final normalized = imagePath.replaceFirst('file://', '');
+    final baseName = normalized.split(RegExp(r'[/\\]')).last;
+    final dot = baseName.lastIndexOf('.');
+    if (dot <= 0 || dot >= baseName.length - 1) {
+      return 'jpg';
+    }
+    final ext = baseName.substring(dot + 1).toLowerCase();
+    final sanitized = ext.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    return sanitized.isEmpty ? 'jpg' : sanitized;
+  }
+
   static Future<File> export(LocalComic comic, String outFilePath) =>
       TempCleanup.runWithActiveTask(TempTaskKind.exportComic, () async {
-    var cache = Directory(FilePath.join(App.cachePath, 'cbz_export'));
-    if (cache.existsSync()) cache.deleteSync(recursive: true);
-    cache.createSync();
-    List<ComicChapter>? chapters;
-    if (comic.chapters == null) {
-      var images = await LocalManager().getImages(comic.id, comic.comicType, 1);
-      int i = 1;
-      for (var image in images) {
-        var src = File(image.replaceFirst('file://', ''));
-        var width = images.length.toString().length;
-        var dstName =
-            '${i.toString().padLeft(width, '0')}.${image.split('.').last}';
-        var dst = File(FilePath.join(cache.path, dstName));
-        await src.copyMem(dst.path);
-        i++;
-      }
-    } else {
-      chapters = [];
-      var allImages = <String>[];
-      var imageOffset = 0;
-      for (var c in comic.downloadedChapters) {
-        var chapterName = comic.chapters![c];
+    final cache = await Directory(App.cachePath).createTemp('cbz_export_');
+    final cbz = File(outFilePath);
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tempCbz = File('$outFilePath.$stamp.tmp');
+    final backupCbz = File('$outFilePath.$stamp.bak');
+    try {
+      List<ComicChapter>? chapters;
+      if (comic.chapters == null) {
         var images = await LocalManager().getImages(
           comic.id,
           comic.comicType,
-          c,
+          1,
         );
-        allImages.addAll(images);
-        var chapter = ComicChapter(
-          title: chapterName!,
-          start: imageOffset + 1,
-          end: imageOffset + images.length,
-        );
-        chapters.add(chapter);
-        imageOffset += images.length;
+        int i = 1;
+        for (var image in images) {
+          var src = File(image.replaceFirst('file://', ''));
+          var width = images.length.toString().length;
+          var dstName =
+              '${i.toString().padLeft(width, '0')}.${_safeImageExtension(image)}';
+          var dst = File(FilePath.join(cache.path, dstName));
+          await src.copyMem(dst.path);
+          i++;
+        }
+      } else {
+        chapters = [];
+        var allImages = <String>[];
+        var imageOffset = 0;
+        for (var c in comic.downloadedChapters) {
+          var chapterName = comic.chapters![c];
+          var images = await LocalManager().getImages(
+            comic.id,
+            comic.comicType,
+            c,
+          );
+          allImages.addAll(images);
+          var chapter = ComicChapter(
+            title: chapterName!,
+            start: imageOffset + 1,
+            end: imageOffset + images.length,
+          );
+          chapters.add(chapter);
+          imageOffset += images.length;
+        }
+        int i = 1;
+        for (var image in allImages) {
+          var src = File(image.replaceFirst('file://', ''));
+          var width = allImages.length.toString().length;
+          var dstName =
+              '${i.toString().padLeft(width, '0')}.${_safeImageExtension(image)}';
+          var dst = File(FilePath.join(cache.path, dstName));
+          await src.copyMem(dst.path);
+          i++;
+        }
       }
-      int i = 1;
-      for (var image in allImages) {
-        var src = File(image);
-        var width = allImages.length.toString().length;
-        var dstName =
-            '${i.toString().padLeft(width, '0')}.${image.split('.').last}';
-        var dst = File(FilePath.join(cache.path, dstName));
-        await src.copyMem(dst.path);
-        i++;
-      }
+      var cover = comic.coverFile;
+      await cover.copyMem(
+        FilePath.join(cache.path, 'cover.${_safeImageExtension(cover.path)}'),
+      );
+      final metaData = ComicMetaData(
+        title: comic.title,
+        author: comic.subtitle,
+        description: comic.description,
+        tags: comic.tags,
+        chapters: chapters,
+      );
+      await File(
+        FilePath.join(cache.path, 'metadata.json'),
+      ).writeAsString(jsonEncode(metaData));
+      await File(
+        FilePath.join(cache.path, 'ComicInfo.xml'),
+      ).writeAsString(_buildComicInfoXml(metaData));
+      await _compress(cache.path, tempCbz.path);
+      await atomicReplaceWithBackup(
+        target: cbz,
+        temporary: tempCbz,
+        backup: backupCbz,
+      );
+      return cbz;
+    } finally {
+      await tempCbz.deleteIgnoreError();
+      await backupCbz.deleteIgnoreError();
+      await cache.deleteIgnoreError(recursive: true);
     }
-    var cover = comic.coverFile;
-    await cover.copyMem(
-      FilePath.join(cache.path, 'cover.${cover.path.split('.').last}'),
-    );
-    final metaData = ComicMetaData(
-      title: comic.title,
-      author: comic.subtitle,
-      description: comic.description,
-      tags: comic.tags,
-      chapters: chapters,
-    );
-    await File(
-      FilePath.join(cache.path, 'metadata.json'),
-    ).writeAsString(jsonEncode(metaData));
-    await File(
-      FilePath.join(cache.path, 'ComicInfo.xml'),
-    ).writeAsString(_buildComicInfoXml(metaData));
-    var cbz = File(outFilePath);
-    if (cbz.existsSync()) cbz.deleteSync();
-    await _compress(cache.path, cbz.path);
-    cache.deleteSync(recursive: true);
-    return cbz;
   });
 
   static String _buildComicInfoXml(ComicMetaData data) {

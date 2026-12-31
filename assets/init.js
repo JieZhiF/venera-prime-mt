@@ -576,7 +576,7 @@ let Network = {
      * @param {Cookie[]} cookies - The cookies to set.
      */
     setCookies(url, cookies) {
-        sendMessage({
+        return sendMessage({
             method: 'cookie',
             function: 'set',
             url: url,
@@ -602,7 +602,7 @@ let Network = {
      * @param {string} url - The URL to delete the cookies from.
      */
     deleteCookies(url) {
-        sendMessage({
+        return sendMessage({
             method: 'cookie',
             function: 'delete',
             url: url,
@@ -1141,6 +1141,16 @@ class ComicSource {
     url = ""
 
     /**
+     * Resolve the effective source key. When Dart binds an immutable
+     * `boundSourceKey` global on an isolated runtime, prefer it; Dart still
+     * enforces the bound key regardless of what JS sends.
+     * @returns {string}
+     */
+    _effectiveKey() {
+        return typeof boundSourceKey === 'string' ? boundSourceKey : this.key;
+    }
+
+    /**
      * load data with its key
      * @param {string} dataKey
      * @returns {any}
@@ -1148,7 +1158,7 @@ class ComicSource {
     loadData(dataKey) {
         return sendMessage({
             method: 'load_data',
-            key: this.key,
+            key: this._effectiveKey(),
             data_key: dataKey
         })
     }
@@ -1161,7 +1171,7 @@ class ComicSource {
     loadSetting(key) {
         return sendMessage({
             method: 'load_setting',
-            key: this.key,
+            key: this._effectiveKey(),
             setting_key: key
         })
     }
@@ -1174,7 +1184,7 @@ class ComicSource {
     saveData(dataKey, data) {
         return sendMessage({
             method: 'save_data',
-            key: this.key,
+            key: this._effectiveKey(),
             data_key: dataKey,
             data: data
         })
@@ -1187,7 +1197,7 @@ class ComicSource {
     deleteData(dataKey) {
         return sendMessage({
             method: 'delete_data',
-            key: this.key,
+            key: this._effectiveKey(),
             data_key: dataKey,
         })
     }
@@ -1199,7 +1209,7 @@ class ComicSource {
     get isLogged() {
         return sendMessage({
             method: 'isLogged',
-            key: this.key,
+            key: this._effectiveKey(),
         });
     }
 

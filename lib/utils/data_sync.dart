@@ -118,17 +118,25 @@ class DataSync with ChangeNotifier {
   }
 
   void _showWindowCloseDialog() async {
-    showLoadingDialog(
+    var forceShutdown = false;
+    final dialog = showLoadingDialog(
       App.rootContext,
       cancelButtonText: "Shut Down".tl,
       trackTask: false,
-      onCancel: () => exit(0),
+      onCancel: () {
+        forceShutdown = true;
+        exit(0);
+      },
       barrierDismissible: false,
       message: "Uploading data...".tl,
     );
-    while (_isUploading) {
+    while (_isUploading && !forceShutdown) {
       await Future.delayed(const Duration(milliseconds: 50));
     }
+    if (forceShutdown) return;
+    dialog.close();
+    // Upload finished cleanly without premature exit; appdata.json was only
+    // bumped after remote write completed.
     exit(0);
   }
 
@@ -147,7 +155,7 @@ class DataSync with ChangeNotifier {
 
   bool get isUploading => _isUploading;
 
-  bool _haveWaitingTask = false;
+  Future<Res<bool>>? _activeDownload;
 
   // At most one trailing upload is retained while another transfer runs.
   // A manual request promotes that batch and waits for its actual result.
@@ -259,6 +267,18 @@ class DataSync with ChangeNotifier {
       return null;
     }
     return List.from(config);
+  }
+
+  void _warnIfInsecureWebdavUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'http') return;
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost' || host == '127.0.0.1' || host == '::1') return;
+    Log.warning(
+      'Data Sync',
+      'WebDAV URL uses unencrypted http://; WebDAV credentials and sync backup '
+          'contents are transmitted in cleartext.',
+    );
   }
 
   String _targetKey(List<String> config) =>
@@ -401,6 +421,7 @@ class DataSync with ChangeNotifier {
       String url = config[0];
       String user = config[1];
       String pass = config[2];
+      _warnIfInsecureWebdavUrl(url);
 
       var client =
           newClient(url, user: user, password: pass, adapter: RHttpAdapter())
@@ -410,8 +431,6 @@ class DataSync with ChangeNotifier {
 
       File? backupFile;
       final previousVersion = appdata.settings['dataVersion'] as int;
-      int? uploadingVersion;
-      var uploaded = false;
       try {
         var files = await client.readDir('/');
         files = files
@@ -447,25 +466,28 @@ class DataSync with ChangeNotifier {
           );
           return const Res(true);
         }
-        uploadingVersion = nextBackupVersion(
+        final uploadingVersion = nextBackupVersion(
           previousVersion,
           files.map((file) => file.name!),
         );
-        appdata.settings['dataVersion'] = uploadingVersion;
-        await appdata.saveData(false);
-        var data = await exportAppData(true);
+        // Embed the bumped version inside the snapshot without persisting it
+        // to local appdata.json until the remote upload succeeds.
+        var data = await exportAppData(true, false, uploadingVersion);
         backupFile = data;
         task.update(completed: 1, message: 'Uploading backup');
         var time = (DateTime.now().millisecondsSinceEpoch ~/ 86400000)
             .toString();
         var filename = time;
         filename += '-';
-        filename += appdata.settings['dataVersion'].toString();
+        filename += uploadingVersion.toString();
         filename +=
             '-${DateTime.now().microsecondsSinceEpoch.toString().padLeft(20, '0')}';
         filename += '-${const Uuid().v4().replaceAll('-', '')}.venera';
-        await client.write(filename, await data.readAsBytes());
-        uploaded = true;
+        await client.writeFromFile(data.path, filename);
+        if (appdata.settings['dataVersion'] == previousVersion) {
+          appdata.settings['dataVersion'] = uploadingVersion;
+          await appdata.saveData(false);
+        }
         _rememberBackup(config, filename, jsonEncode([filename]));
         task.update(completed: 2, message: 'Cleaning old backups');
         Log.info("Upload Data", "Data uploaded successfully");
@@ -498,12 +520,6 @@ class DataSync with ChangeNotifier {
         _lastError = message;
         return Res.error(message);
       } finally {
-        if (!uploaded &&
-            uploadingVersion != null &&
-            appdata.settings['dataVersion'] == uploadingVersion) {
-          appdata.settings['dataVersion'] = previousVersion;
-          await appdata.saveData(false);
-        }
         await backupFile?.deleteIgnoreError();
       }
     } catch (error) {
@@ -521,13 +537,32 @@ class DataSync with ChangeNotifier {
     }
   }
 
-  Future<Res<bool>> downloadData() async {
-    if (_haveWaitingTask) return const Res(true);
-    while (isDownloading || isUploading) {
-      _haveWaitingTask = true;
-      await Future.delayed(const Duration(milliseconds: 100));
+  Future<Res<bool>> downloadData() {
+    if (_activeDownload != null) {
+      return _activeDownload!;
     }
-    _haveWaitingTask = false;
+    final completion = Completer<Res<bool>>();
+    _activeDownload = completion.future;
+    unawaited(_runDownloadData(completion));
+    return completion.future;
+  }
+
+  Future<void> _runDownloadData(Completer<Res<bool>> completion) async {
+    try {
+      while (_isDownloading || _isUploading) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      completion.complete(await _downloadDataNow());
+    } catch (error, stack) {
+      completion.completeError(error, stack);
+    } finally {
+      if (identical(_activeDownload, completion.future)) {
+        _activeDownload = null;
+      }
+    }
+  }
+
+  Future<Res<bool>> _downloadDataNow() async {
     _isDownloading = true;
     _lastError = null;
     final task = BackgroundTasks.instance.start(
@@ -550,6 +585,7 @@ class DataSync with ChangeNotifier {
       String url = config[0];
       String user = config[1];
       String pass = config[2];
+      _warnIfInsecureWebdavUrl(url);
 
       var client =
           newClient(url, user: user, password: pass, adapter: RHttpAdapter())

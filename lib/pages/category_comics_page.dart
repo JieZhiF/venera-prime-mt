@@ -81,9 +81,10 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
 
   void loadOptions() async {
     final res = await optionsLoader!(widget.category, widget.param);
+    if (!mounted) return;
     if (res.error) {
       setState(() {
-        error = res.errorMessage;
+        error = res.errorMessage ?? "Error".tl;
       });
     } else {
       setState(() {

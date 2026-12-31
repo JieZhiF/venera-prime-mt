@@ -1093,6 +1093,7 @@ class _SliverGridComicsState extends State<SliverGridComics> {
           comics.add(comic);
         }
       }
+      generateHeroID();
     });
   }
 
@@ -1370,7 +1371,7 @@ class ComicListState extends State<ComicList> {
                   String value = '';
                   showDialog(
                     context: App.rootContext,
-                    builder: (context) {
+                    builder: (dialogContext) {
                       return ContentDialog(
                         title: "Jump to page".tl,
                         content: TextField(
@@ -1386,22 +1387,23 @@ class ComicListState extends State<ComicList> {
                         actions: [
                           Button.filled(
                             onPressed: () {
-                              Navigator.of(context).pop();
-                              var page = int.tryParse(value);
-                              if (page == null) {
-                                context.showMessage(message: "Invalid page".tl);
-                              } else {
-                                if (page > 0 &&
-                                    (_maxPage == null || page <= _maxPage!)) {
-                                  setState(() {
-                                    _error = null;
-                                    _page = page;
-                                  });
-                                } else {
+                              final page = int.tryParse(value);
+                              Navigator.of(dialogContext).pop();
+                              if (page == null ||
+                                  page <= 0 ||
+                                  (_maxPage != null && page > _maxPage!)) {
+                                if (mounted) {
                                   context.showMessage(
                                     message: "Invalid page".tl,
                                   );
                                 }
+                                return;
+                              }
+                              if (mounted) {
+                                setState(() {
+                                  _error = null;
+                                  _page = page;
+                                });
                               }
                             },
                             child: Text("Jump".tl),

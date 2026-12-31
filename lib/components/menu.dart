@@ -73,19 +73,27 @@ class _MenuPanelState extends State<_MenuPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (_currentEntries.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final width = _currentEntries.first.icon == null ? 216.0 : 242.0;
     final size = MediaQuery.of(context).size;
     var left = widget.location.dx;
-    if (left < 10) {
-      left = 10;
-    }
     if (left + width > size.width - 10) {
       left = size.width - width - 10;
     }
+    if (left < 10) {
+      left = 10;
+    }
+    final maxMenuHeight = math.max(0.0, size.height - 25.0);
+    final naturalHeight = 24.0 + widget.entryHeight * _currentEntries.length;
+    final height = math.min(naturalHeight, maxMenuHeight);
     var top = widget.location.dy;
-    final height = 16 + widget.entryHeight * _currentEntries.length;
     if (top + height > size.height - 15) {
       top = size.height - height - 15;
+    }
+    if (top < 10) {
+      top = 10;
     }
     return PopScope(
       canPop: _history.isEmpty,
@@ -119,17 +127,24 @@ class _MenuPanelState extends State<_MenuPanel> {
                 child: Material(
                   color: context.colorScheme.surface.toOpacity(0.92),
                   borderRadius: BorderRadius.circular(4),
-                  child: Container(
-                    width: width,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 12,
-                      horizontal: 6,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: maxMenuHeight,
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: _currentEntries
-                          .map((e) => buildEntry(e, context))
-                          .toList(),
+                    child: Container(
+                      width: width,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 12,
+                        horizontal: 6,
+                      ),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _currentEntries
+                              .map((e) => buildEntry(e, context))
+                              .toList(),
+                        ),
+                      ),
                     ),
                   ),
                 ),

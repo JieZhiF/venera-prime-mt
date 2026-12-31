@@ -313,8 +313,15 @@ class ComicSourceParser {
           ${jsonEncode(pwd)})
         """);
           var source = ComicSource.find(_key!)!;
-          source.data["account"] = <String>[account, pwd];
-          source.saveData();
+          final stored = await SecureCredentialStore.instance
+              .saveAccountCredentials(_key!, account, pwd);
+          if (stored) {
+            source.markHasSecureCredentials(true);
+            source.data.remove("account");
+          } else {
+            source.data["account"] = <String>[account, pwd];
+          }
+          await source.saveDataWithoutSync();
           return const Res(true);
         } catch (e, s) {
           Log.error("Network", "$e\n$s");

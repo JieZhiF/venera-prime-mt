@@ -708,6 +708,16 @@ class _SearchPageState extends State<SearchPage> {
   }
 }
 
+@visibleForTesting
+List<dynamic> decodeSearchMultiSelectValue(String value) {
+  try {
+    final decoded = jsonDecode(value);
+    return decoded is List ? List<dynamic>.from(decoded) : <dynamic>[];
+  } catch (_) {
+    return <dynamic>[];
+  }
+}
+
 class SearchOptionWidget extends StatelessWidget {
   const SearchOptionWidget({
     super.key,
@@ -749,24 +759,29 @@ class SearchOptionWidget extends StatelessWidget {
             }).toList(),
           ),
         if (option.type == 'multi-select')
-          Wrap(
-            runSpacing: 8,
-            spacing: 8,
-            children: option.options.entries.map((e) {
-              return OptionChip(
-                text: e.value.ts(sourceKey),
-                isSelected: (jsonDecode(value) as List).contains(e.key),
-                onTap: () {
-                  var list = jsonDecode(value) as List;
-                  if (list.contains(e.key)) {
-                    list.remove(e.key);
-                  } else {
-                    list.add(e.key);
-                  }
-                  onChanged(jsonEncode(list));
-                },
+          Builder(
+            builder: (context) {
+              final selected = decodeSearchMultiSelectValue(value);
+              return Wrap(
+                runSpacing: 8,
+                spacing: 8,
+                children: option.options.entries.map((e) {
+                  return OptionChip(
+                    text: e.value.ts(sourceKey),
+                    isSelected: selected.contains(e.key),
+                    onTap: () {
+                      final list = List<dynamic>.from(selected);
+                      if (list.contains(e.key)) {
+                        list.remove(e.key);
+                      } else {
+                        list.add(e.key);
+                      }
+                      onChanged(jsonEncode(list));
+                    },
+                  );
+                }).toList(),
               );
-            }).toList(),
+            },
           ),
         if (option.type == 'dropdown')
           Select(

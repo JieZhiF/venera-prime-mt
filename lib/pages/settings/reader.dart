@@ -88,30 +88,49 @@ class _ReaderSettingsState extends State<ReaderSettings> {
 
   static const _whiteRefreshSettingKey = 'flashWhiteScreenOnPageTurn';
 
-  bool _isChapterCommentsAtEndSupported() {
-    String? readerMode;
-    bool? showChapterComments;
+  bool get _hasComicScope =>
+      widget.comicId != null &&
+      widget.comicSource != null &&
+      appdata.settings.isComicSpecificSettingsEnabled(
+        widget.comicId,
+        widget.comicSource,
+      );
 
-    if (widget.comicId != null &&
-        widget.comicSource != null &&
-        appdata.settings.isComicSpecificSettingsEnabled(
-          widget.comicId,
-          widget.comicSource,
-        )) {
-      readerMode = appdata.settings.getReaderSetting(
+  bool get _hasDeviceScope =>
+      !_hasComicScope && appdata.settings.isDeviceSpecificSettingsEnabled();
+
+  dynamic _readSetting(String name) {
+    if (_hasComicScope) {
+      return appdata.settings.getReaderSetting(
         widget.comicId!,
         widget.comicSource!,
-        'readerMode',
+        name,
       );
-      showChapterComments = appdata.settings.getReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        'showChapterComments',
-      );
-    } else {
-      readerMode = appdata.settings['readerMode'] as String?;
-      showChapterComments = appdata.settings['showChapterComments'] as bool?;
     }
+    if (_hasDeviceScope) {
+      return appdata.settings.getDeviceReaderSetting(name);
+    }
+    return appdata.settings[name];
+  }
+
+  void _writeSetting(String name, dynamic value) {
+    if (_hasComicScope) {
+      appdata.settings.setReaderSetting(
+        widget.comicId!,
+        widget.comicSource!,
+        name,
+        value,
+      );
+    } else if (_hasDeviceScope) {
+      appdata.settings.setDeviceReaderSetting(name, value);
+    } else {
+      appdata.settings[name] = value;
+    }
+  }
+
+  bool _isChapterCommentsAtEndSupported() {
+    final readerMode = _readSetting('readerMode') as String?;
+    final showChapterComments = _readSetting('showChapterComments') as bool?;
 
     // Must have showChapterComments enabled and be in gallery mode
     if (showChapterComments != true) return false;
@@ -122,32 +141,10 @@ class _ReaderSettingsState extends State<ReaderSettings> {
 
   void _onShowChapterCommentsChanged() {
     // When showChapterComments is turned off, also turn off showChapterCommentsAtEnd
-    bool? showChapterComments;
-
-    if (widget.comicId != null &&
-        widget.comicSource != null &&
-        appdata.settings.isComicSpecificSettingsEnabled(
-          widget.comicId,
-          widget.comicSource,
-        )) {
-      showChapterComments = appdata.settings.getReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        'showChapterComments',
-      );
-      if (showChapterComments != true) {
-        appdata.settings.setReaderSetting(
-          widget.comicId!,
-          widget.comicSource!,
-          'showChapterCommentsAtEnd',
-          false,
-        );
-      }
-    } else {
-      showChapterComments = appdata.settings['showChapterComments'] as bool?;
-      if (showChapterComments != true) {
-        appdata.settings['showChapterCommentsAtEnd'] = false;
-      }
+    final showChapterComments = _readSetting('showChapterComments') as bool?;
+    if (showChapterComments != true) {
+      _writeSetting('showChapterCommentsAtEnd', false);
+      unawaited(appdata.saveData());
     }
 
     setState(() {});
@@ -345,13 +342,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SliverAnimatedVisibility(
-          visible:
-              appdata.settings.getReaderSetting(
-                widget.comicId ?? '',
-                widget.comicSource ?? 'global',
-                'readerNightMode',
-              ) !=
-              'none',
+          visible: readerSetting('readerNightMode') != 'none',
           child: _SliderSetting(
             title: 'Night mode intensity'.tl,
             settingsIndex: 'readerNightModeIntensity',
@@ -426,12 +417,13 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           },
           onChanged: () {
             setState(() {});
-            var readerMode = appdata.settings['readerMode'];
+            var readerMode = _readSetting('readerMode') as String?;
             if (readerMode?.toLowerCase().startsWith('continuous') ?? false) {
-              appdata.settings['readerScreenPicNumberForLandscape'] = 1;
+              _writeSetting('readerScreenPicNumberForLandscape', 1);
               widget.onChanged?.call('readerScreenPicNumberForLandscape');
-              appdata.settings['readerScreenPicNumberForPortrait'] = 1;
+              _writeSetting('readerScreenPicNumberForPortrait', 1);
               widget.onChanged?.call('readerScreenPicNumberForPortrait');
+              unawaited(appdata.saveData());
             }
             widget.onChanged?.call("readerMode");
           },
@@ -524,7 +516,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ),
         ),
         SliverAnimatedVisibility(
-          visible: appdata.settings['readerMode']!.startsWith('continuous'),
+          visible: effectiveMode.startsWith('continuous'),
           child: _SliderSetting(
             title: "Mouse scroll speed".tl,
             settingsIndex: "readerScrollSpeed",
@@ -562,7 +554,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SliverAnimatedVisibility(
-          visible: appdata.settings['enableLongPressToZoom'] == true,
+          visible: readerSetting('enableLongPressToZoom') == true,
           child: SelectSetting(
             title: "Long press zoom position".tl,
             settingKey: "longPressZoomPosition",

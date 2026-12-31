@@ -27,7 +27,10 @@ class Select extends StatelessWidget {
       child: InkWell(
         onTap: () {
           var renderBox = context.findRenderObject() as RenderBox;
-          var offset = renderBox.localToGlobal(Offset.zero);
+          var overlay = Overlay.of(context, rootOverlay: true)
+              .context
+              .findRenderObject() as RenderBox;
+          var offset = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
           var size = renderBox.size;
           showMenu(
             elevation: 3,
@@ -40,11 +43,9 @@ class Select extends StatelessWidget {
               minWidth: size.width,
               maxWidth: size.width,
             ),
-            position: RelativeRect.fromLTRB(
-              offset.dx,
-              offset.dy + size.height + 2,
-              offset.dx + size.height + 2,
-              offset.dy,
+            position: RelativeRect.fromRect(
+              Rect.fromLTWH(offset.dx, offset.dy + size.height + 2, size.width, 0),
+              Offset.zero & overlay.size,
             ),
             items: values
                 .map((e) => PopupMenuItem(
@@ -55,7 +56,10 @@ class Select extends StatelessWidget {
                 .toList(),
           ).then((value) {
             if (value != null) {
-              onTap?.call(values.indexOf(value));
+              final index = values.indexOf(value);
+              if (index >= 0) {
+                onTap?.call(index);
+              }
             }
           });
         },
@@ -117,10 +121,13 @@ class _FilterChipFixedWidthState extends State<FilterChipFixedWidth> {
   }
 
   void measureSize() {
-    final RenderBox renderBox =
-        key.currentContext!.findRenderObject() as RenderBox;
-    labelWidth = renderBox.size.width;
-    labelHeight = renderBox.size.height;
+    if (!mounted) return;
+    final ctx = key.currentContext;
+    if (ctx == null) return;
+    final renderObject = ctx.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return;
+    labelWidth = renderObject.size.width;
+    labelHeight = renderObject.size.height;
     setState(() {});
   }
 

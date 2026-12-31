@@ -25,6 +25,17 @@ class _ExplorePageState extends State<ExplorePage>
     with TickerProviderStateMixin, AutomaticKeepAliveClientMixin<ExplorePage> {
   late TabController controller;
 
+  final List<TabController> _oldControllers = [];
+
+  void _disposeControllerLater(TabController old) {
+    _oldControllers.add(old);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_oldControllers.remove(old)) {
+        old.dispose();
+      }
+    });
+  }
+
   // Scroll notifications should only rebuild the refresh button, not every
   // source tab and comic grid.
   final _showRefreshButton = ValueNotifier<bool>(true);
@@ -53,16 +64,18 @@ class _ExplorePageState extends State<ExplorePage>
     if (!pages.isEqualTo(explorePages)) {
       final selectedPage = pages.isEmpty ? null : pages[controller.index];
       final selectedIndex = explorePages.indexOf(selectedPage ?? '');
-      controller.dispose();
+      final oldController = controller;
+      final nextController = TabController(
+        length: explorePages.length,
+        initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
+        vsync: this,
+      );
       setState(() {
         pages = explorePages;
         pageDefinitions = definitions;
-        controller = TabController(
-          length: pages.length,
-          initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
-          vsync: this,
-        );
+        controller = nextController;
       });
+      _disposeControllerLater(oldController);
     } else if (pages.isEmpty ||
         pages.any((title) => pageDefinitions[title] != definitions[title])) {
       // An installed source may have no enabled explore pages. Refresh the
@@ -110,6 +123,10 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   void dispose() {
+    for (final old in _oldControllers) {
+      old.dispose();
+    }
+    _oldControllers.clear();
     controller.dispose();
     _showRefreshButton.dispose();
     appdata.settings.removeListener(onSettingsChanged);
@@ -312,22 +329,28 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
   @override
   void initState() {
     super.initState();
+    bool found = false;
     for (var source in ComicSource.all()) {
       for (var d in source.explorePages) {
         if (d.title == widget.title) {
           data = d;
           comicSourceKey = source.key;
-          return;
+          found = true;
+          break;
         }
       }
+      if (found) break;
+    }
+    if (!found) {
+      throw "Explore Page ${widget.title} Not Found!";
     }
     appdata.settings.addListener(onSettingsChanged);
-    throw "Explore Page ${widget.title} Not Found!";
   }
 
   @override
   void dispose() {
     appdata.settings.removeListener(onSettingsChanged);
+    scrollController.dispose();
     super.dispose();
   }
 
@@ -541,6 +564,10 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
 
   String? message;
 
+  bool _initialized = false;
+
+  int _loadGeneration = 0;
+
   Map<String, dynamic> get state => {
         "loading": loading,
         "message": message,
@@ -567,6 +594,7 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
       parts = null;
     });
     storeState();
+    load();
   }
 
   @override
@@ -578,29 +606,34 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    restoreState(PageStorage.of(context).readState(context));
     widget.refreshHandlerCallback(refresh);
+    if (!_initialized) {
+      _initialized = true;
+      restoreState(PageStorage.of(context).readState(context));
+      if (loading) {
+        load();
+      }
+    }
   }
 
   void load() async {
+    final generation = ++_loadGeneration;
     var res = await data.loadMultiPart!();
+    if (!mounted || generation != _loadGeneration) return;
     loading = false;
-    if (mounted) {
-      setState(() {
-        if (res.error) {
-          message = res.errorMessage;
-        } else {
-          parts = res.data;
-        }
-      });
-      storeState();
-    }
+    setState(() {
+      if (res.error) {
+        message = res.errorMessage ?? "Error".tl;
+      } else {
+        parts = res.data;
+      }
+    });
+    storeState();
   }
 
   @override
   Widget build(BuildContext context) {
     if (loading) {
-      load();
       return const Center(
         child: CircularProgressIndicator(),
       );
@@ -612,6 +645,7 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
             loading = true;
             message = null;
           });
+          load();
         },
         withAppbar: false,
       );

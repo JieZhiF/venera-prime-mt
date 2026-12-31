@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:venera/foundation/log.dart';
 import 'package:venera/utils/translations.dart';
 
 class AuthPage extends StatefulWidget {
@@ -14,15 +15,17 @@ class AuthPage extends StatefulWidget {
 }
 
 class _AuthPageState extends State<AuthPage> {
+  bool _authenticating = false;
 
   @override
   void initState() {
+    super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if(SchedulerBinding.instance.lifecycleState != AppLifecycleState.paused) {
+      if (!mounted) return;
+      if (SchedulerBinding.instance.lifecycleState != AppLifecycleState.paused) {
         auth();
       }
     });
-    super.initState();
   }
 
   @override
@@ -55,21 +58,32 @@ class _AuthPageState extends State<AuthPage> {
   }
 
   void auth() async {
+    if (_authenticating) return;
+    _authenticating = true;
     var localAuth = LocalAuthentication();
     try {
       var canCheckBiometrics = await localAuth.canCheckBiometrics;
+      if (!mounted) return;
       if (!canCheckBiometrics && !await localAuth.isDeviceSupported()) {
-        widget.onSuccessfulAuth?.call();
+        if (mounted) widget.onSuccessfulAuth?.call();
         return;
       }
+      if (!mounted) return;
       var isAuthorized = await localAuth.authenticate(
         localizedReason: "Please authenticate to continue".tl,
       );
-      if (isAuthorized) {
+      if (isAuthorized && mounted) {
         widget.onSuccessfulAuth?.call();
       }
     } on MissingPluginException {
-      widget.onSuccessfulAuth?.call();
+      if (mounted) widget.onSuccessfulAuth?.call();
+    } on PlatformException catch (e, s) {
+      Log.warning(
+        "AuthPage",
+        "Local authentication failed: ${e.code} ${e.message}\n$s",
+      );
+    } finally {
+      _authenticating = false;
     }
   }
 }

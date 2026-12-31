@@ -173,6 +173,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   void dispose() {
     scrollController.removeListener(onScroll);
+    scrollController.dispose();
     LocalFavoritesManager().removeListener(_onLocalFavoritesChanged);
     super.dispose();
   }
@@ -189,6 +190,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   String get cover => comic.cover;
 
   void onScroll() {
+    if (!scrollController.hasClients) return;
     var offset =
         scrollController.position.pixels -
         scrollController.position.minScrollExtent;
@@ -696,7 +698,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         }
       }
       if (time.contains('T') || time.contains('Z')) {
-        var t = DateTime.parse(time);
+        var t = DateTime.tryParse(time);
+        if (t == null) {
+          return time;
+        }
         String two(int v) => v.toString().padLeft(2, '0');
         return "${t.year}-${t.month}-${t.day} "
             "${two(t.hour)}:${two(t.minute)}:${two(t.second)}";
@@ -861,21 +866,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         cid: comic.id,
       );
 
-      final imageStream = imageProvider.resolve(const ImageConfiguration());
-      final completer = Completer<Uint8List>();
-
-      imageStream.addListener(
-        ImageStreamListener((ImageInfo info, bool _) async {
-          final byteData = await info.image.toByteData(
-            format: ImageByteFormat.png,
-          );
-          if (byteData != null) {
-            completer.complete(byteData.buffer.asUint8List());
-          }
-        }),
-      );
-
-      final data = await completer.future;
+      final data = await readImageProviderBytes(imageProvider);
       final fileType = detectFileType(data);
       await saveFile(filename: "cover${fileType.ext}", data: data);
     } catch (e) {
@@ -883,6 +874,61 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         context.showMessage(message: "Error".tl);
       }
     }
+  }
+}
+
+@visibleForTesting
+Future<Uint8List> readImageProviderBytes(ImageProvider imageProvider) async {
+  final imageStream = imageProvider.resolve(const ImageConfiguration());
+  final completer = Completer<Uint8List>();
+  ImageStreamListener? listener;
+
+  void removeListener() {
+    if (listener != null) {
+      imageStream.removeListener(listener!);
+      listener = null;
+    }
+  }
+
+  listener = ImageStreamListener(
+    (ImageInfo info, bool _) async {
+      removeListener();
+      try {
+        final byteData = await info.image.toByteData(
+          format: ImageByteFormat.png,
+        );
+        if (byteData == null) {
+          if (!completer.isCompleted) {
+            completer.completeError(
+              StateError('Failed to encode cover image'),
+            );
+          }
+          return;
+        }
+        if (!completer.isCompleted) {
+          completer.complete(byteData.buffer.asUint8List());
+        }
+      } catch (e, s) {
+        if (!completer.isCompleted) {
+          completer.completeError(e, s);
+        }
+      } finally {
+        info.dispose();
+      }
+    },
+    onError: (Object error, StackTrace? stackTrace) {
+      removeListener();
+      if (!completer.isCompleted) {
+        completer.completeError(error, stackTrace);
+      }
+    },
+  );
+
+  imageStream.addListener(listener!);
+  try {
+    return await completer.future;
+  } finally {
+    removeListener();
   }
 }
 

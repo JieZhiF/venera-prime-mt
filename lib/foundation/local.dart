@@ -1952,7 +1952,11 @@ class LocalManager with ChangeNotifier {
           ? comic.chapters!.ids.elementAt(ep - 1)
           : (ep as String);
       cid = getChapterDirectoryName(cid);
-      directory = await openDirectoryAsync(FilePath.join(directory.path, cid));
+      final chapterPath = FilePath.join(directory.path, cid);
+      if (!_isStrictChildPath(directory.path, chapterPath)) {
+        throw const FormatException('Invalid chapter directory');
+      }
+      directory = await openDirectoryAsync(chapterPath);
     }
     var files = <File>[];
     await for (var entity in directory.list()) {
@@ -1997,26 +2001,32 @@ class LocalManager with ChangeNotifier {
     var comic = find(id, type);
     if (comic == null) return false;
     if (comic.chapters == null || ep == null) return true;
-    if (chapters != null) {
-      if (comic.chapters?.length != chapters.length) {
-        // update
+    if (chapters != null && comic.chapters?.length != chapters.length) {
+      // Defer metadata sync so calling isDownloaded() during build() never
+      // mutates SQLite or notifies listeners synchronously.
+      scheduleMicrotask(() {
+        if (!isInitialized) return;
+        final current = find(id, type);
+        if (current == null || current.chapters?.length == chapters.length) {
+          return;
+        }
         add(
           LocalComic(
-            id: comic.id,
-            title: comic.title,
-            subtitle: comic.subtitle,
-            descriptionText: comic.descriptionText,
-            tags: comic.tags,
-            directory: comic.directory,
+            id: current.id,
+            title: current.title,
+            subtitle: current.subtitle,
+            descriptionText: current.descriptionText,
+            tags: current.tags,
+            directory: current.directory,
             chapters: chapters,
-            cover: comic.cover,
-            comicType: comic.comicType,
-            downloadedChapters: comic.downloadedChapters,
-            createdAt: comic.createdAt,
-            managedByApp: comic.managedByApp,
+            cover: current.cover,
+            comicType: current.comicType,
+            downloadedChapters: current.downloadedChapters,
+            createdAt: current.createdAt,
+            managedByApp: current.managedByApp,
           ),
         );
-      }
+      });
     }
     return comic.downloadedChapters.contains(
       (chapters ?? comic.chapters)!.ids.elementAtOrNull(ep - 1),
@@ -2398,16 +2408,29 @@ class LocalManager with ChangeNotifier {
     }
     var shouldRemovedDirs = <Directory>[];
     for (var chapter in chapters) {
-      var dir = Directory(
-        FilePath.join(c.baseDir, getChapterDirectoryName(chapter)),
+      final dirPath = FilePath.join(
+        c.baseDir,
+        getChapterDirectoryName(chapter),
       );
+      if (!_isStrictChildPath(c.baseDir, dirPath)) {
+        Log.warning(
+          'Local',
+          'Skipping unsafe chapter directory target: $dirPath',
+        );
+        continue;
+      }
+      var dir = Directory(dirPath);
       if (dir.existsSync()) {
         shouldRemovedDirs.add(dir);
       }
     }
     if (c.managedByApp &&
         shouldRemovedDirs.isNotEmpty &&
-        shouldRemovedDirs.every((dir) => _isManagedPath(dir.path))) {
+        shouldRemovedDirs.every(
+          (dir) =>
+              _isStrictChildPath(c.baseDir, dir.path) &&
+              _isManagedPath(dir.path),
+        )) {
       _deleteDirectories(shouldRemovedDirs);
     }
     if (c.managedByApp && c.chapters != null) {
@@ -2671,6 +2694,7 @@ class LocalManager with ChangeNotifier {
     String baseDir,
   ) {
     return _runChapterMapTask(baseDir, () async {
+      if (!isInitialized) return;
       final current = find(id, comicType);
       if (current == null ||
           current.chapters == null ||
@@ -2971,6 +2995,13 @@ class LocalManager with ChangeNotifier {
     });
   }
 
+  static bool _isStrictChildPath(String parent, String candidate) {
+    if (parent.startsWith('android://')) return _isSafChild(parent, candidate);
+    final root = path_utils.canonicalize(parent);
+    final target = path_utils.canonicalize(candidate);
+    return target != root && path_utils.isWithin(root, target);
+  }
+
   static String getChapterDirectoryName(String name) {
     var builder = StringBuffer();
     for (var i = 0; i < name.length; i++) {
@@ -2989,7 +3020,11 @@ class LocalManager with ChangeNotifier {
         builder.write(char);
       }
     }
-    return builder.toString();
+    final sanitized = builder.toString().replaceAll(RegExp(r'[. ]+$'), '');
+    if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+      return name == '..' ? '__' : '_';
+    }
+    return sanitized;
   }
 }
 

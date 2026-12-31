@@ -113,9 +113,7 @@ class _SearchResultPageState extends State<SearchResultPage> {
 
   @override
   void dispose() {
-    Future.microtask(() {
-      suggestionsController.remove();
-    });
+    suggestionsController.remove();
     unawaited(appdata.flushSearchProgress());
     super.dispose();
   }
@@ -243,22 +241,20 @@ class _SearchResultPageState extends State<SearchResultPage> {
           if (!previousOptions.isEqualTo(options) ||
               previousSourceKey != sourceKey) {
             if (!mounted) return;
+            final currentSource = ComicSource.find(sourceKey);
+            final definitions =
+                currentSource?.searchPageData?.searchOptions ??
+                <SearchOptions>[];
             text = checkAutoLanguage(controller.text);
             controller.currentText = text;
+            suggestionsController.remove();
             suggestionsController = _SuggestionsController(
               controller,
               sourceKey,
             );
             options =
-                validatedSearchOptions(
-                  ComicSource.find(sourceKey)!.searchPageData!.searchOptions ??
-                      [],
-                  options,
-                ) ??
-                defaultSearchOptions(
-                  ComicSource.find(sourceKey)!.searchPageData!.searchOptions ??
-                      [],
-                );
+                validatedSearchOptions(definitions, options) ??
+                defaultSearchOptions(definitions);
             _initialPage = 1;
             _revision++;
             _remember();
@@ -284,8 +280,11 @@ class _SuggestionsController {
   }
 
   void remove() {
-    entry?.remove();
+    final current = entry;
     entry = null;
+    if (current != null && current.mounted) {
+      current.remove();
+    }
   }
 
   var suggestions = <Pair<String, TranslationType>>[];
@@ -534,7 +533,7 @@ class _SearchSettingsDialogState extends State<_SearchSettingsDialog> {
                     final searchOptions =
                         ComicSource.find(
                           searchTarget,
-                        )!.searchPageData!.searchOptions ??
+                        )?.searchPageData?.searchOptions ??
                         <SearchOptions>[];
                     options = defaultSearchOptions(searchOptions);
                   });
@@ -560,7 +559,7 @@ class _SearchSettingsDialogState extends State<_SearchSettingsDialog> {
     var children = <Widget>[];
 
     final searchOptions =
-        ComicSource.find(searchTarget)!.searchPageData!.searchOptions ??
+        ComicSource.find(searchTarget)?.searchPageData?.searchOptions ??
         <SearchOptions>[];
     if (searchOptions.length != options.length) {
       options = defaultSearchOptions(searchOptions);

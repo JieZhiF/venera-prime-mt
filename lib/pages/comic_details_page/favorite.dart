@@ -187,8 +187,9 @@ class _NetworkSectionState extends State<_NetworkSection> {
 
   void loadFolders() async {
     var res = await widget.comicSource.favoriteData!.loadFolders!(widget.cid);
+    if (!mounted) return;
     if (res.error) {
-      context.showMessage(message: res.errorMessage!);
+      context.showMessage(message: res.errorMessage ?? 'Error'.tl);
       setState(() {
         isLoadingFolders = false;
       });
@@ -328,6 +329,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                         .comicSource
                         .favoriteData!
                         .addOrDelFavorite!(widget.cid, '', !isFavorite, null);
+                    if (!mounted) return;
                     if (res.success) {
                       setState(() {
                         localIsFavorite = !isFavorite;
@@ -340,7 +342,9 @@ class _NetworkSectionState extends State<_NetworkSection> {
                         context.pop();
                       }
                     } else {
-                      context.showMessage(message: res.errorMessage!);
+                      context.showMessage(
+                        message: res.errorMessage ?? 'Error'.tl,
+                      );
                     }
                     setState(() {
                       isLoading = false;
@@ -411,6 +415,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                           .comicSource
                           .favoriteData!
                           .addOrDelFavorite!(widget.cid, id, !isAdded, null);
+                      if (!mounted) return;
                       if (res.success) {
                         // Invalidate network cache so folders/pages reload with fresh data
                         NetworkCacheManager().clear();
@@ -430,7 +435,9 @@ class _NetworkSectionState extends State<_NetworkSection> {
                           context.pop();
                         }
                       } else {
-                        context.showMessage(message: res.errorMessage!);
+                        context.showMessage(
+                          message: res.errorMessage ?? 'Error'.tl,
+                        );
                       }
                       setState(() {
                         _itemLoading[id] = false;
@@ -568,6 +575,7 @@ class _LocalSectionState extends State<_LocalSection> {
           ),
           onTap: () {
             newFolder().then((v) {
+              if (!mounted) return;
               setState(() {
                 localFolders = LocalFavoritesManager().folderNames;
               });

@@ -103,8 +103,19 @@ class NaviPaneState extends State<NaviPane>
   double get bottomBarHeight =>
       _kBottomBarHeight + MediaQuery.of(context).padding.bottom;
 
+  double? _screenWidth;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _screenWidth = MediaQuery.sizeOf(context).width;
+    _syncBreakpoint(_screenWidth!);
+  }
+
   void onNavigatorStateChange() {
-    onRebuild(context);
+    final width = _screenWidth;
+    if (width == null || !mounted) return;
+    _syncBreakpoint(width);
   }
 
   void updatePage(int index) {
@@ -142,8 +153,7 @@ class NaviPaneState extends State<NaviPane>
     super.dispose();
   }
 
-  double targetFormContext(BuildContext context) {
-    var width = MediaQuery.of(context).size.width;
+  double targetFormWidth(double width) {
     double target = 0;
     if (width > changePoint) {
       target = 2;
@@ -154,10 +164,14 @@ class NaviPaneState extends State<NaviPane>
     return target;
   }
 
+  double targetFormContext(BuildContext context) {
+    return targetFormWidth(MediaQuery.sizeOf(context).width);
+  }
+
   double? animationTarget;
 
-  void onRebuild(BuildContext context) {
-    double target = targetFormContext(context);
+  void _syncBreakpoint(double width) {
+    double target = targetFormWidth(width);
     if (animationTarget == null) {
       // Snap to the initial breakpoint on cold start instead of animating from
       // the mobile bottom-bar layout (0.0) into the tablet/desktop rail.
@@ -178,9 +192,12 @@ class NaviPaneState extends State<NaviPane>
     }
   }
 
+  void onRebuild(BuildContext context) {
+    _syncBreakpoint(MediaQuery.sizeOf(context).width);
+  }
+
   @override
   Widget build(BuildContext context) {
-    onRebuild(context);
     final mq = MediaQuery.of(context);
     final sideInsets = (App.isMobile && mq.orientation == Orientation.landscape)
         ? EdgeInsets.only(
@@ -495,10 +512,13 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
     with SingleTickerProviderStateMixin {
   late AnimationController controller;
 
+  late final CurvedAnimation _curvedAnimation;
+
   bool isHovering = false;
 
   @override
   void dispose() {
+    _curvedAnimation.dispose();
     controller.dispose();
     super.dispose();
   }
@@ -523,12 +543,13 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
       vsync: this,
       duration: _fastAnimationDuration,
     );
+    _curvedAnimation = CurvedAnimation(parent: controller, curve: Curves.ease);
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: CurvedAnimation(parent: controller, curve: Curves.ease),
+      animation: _curvedAnimation,
       builder: (context, child) {
         return MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -686,12 +707,36 @@ class _NaviMainView extends StatefulWidget {
 class _NaviMainViewState extends State<_NaviMainView> {
   NaviPaneState get state => widget.state;
 
+  late final VoidCallback _updateHandler;
+
   @override
   void initState() {
-    state.mainViewUpdateHandler = () {
-      setState(() {});
-    };
     super.initState();
+    _updateHandler = () {
+      if (mounted) {
+        setState(() {});
+      }
+    };
+    state.mainViewUpdateHandler = _updateHandler;
+  }
+
+  @override
+  void didUpdateWidget(covariant _NaviMainView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      if (identical(oldWidget.state.mainViewUpdateHandler, _updateHandler)) {
+        oldWidget.state.mainViewUpdateHandler = null;
+      }
+      state.mainViewUpdateHandler = _updateHandler;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (identical(state.mainViewUpdateHandler, _updateHandler)) {
+      state.mainViewUpdateHandler = null;
+    }
+    super.dispose();
   }
 
   @override
