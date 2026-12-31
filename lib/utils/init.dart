@@ -26,6 +26,18 @@ abstract mixin class Init {
   @protected
   Future<void> doInit();
 
+  /// Marks initialization complete after an equivalent reload path.
+  @protected
+  void completeInit() {
+    _isInit = true;
+  }
+
+  @visibleForTesting
+  void resetInitForTesting() {
+    _isInit = false;
+    _initializing = null;
+  }
+
   /// Initialize the class.
   Future<void> init() => ensureInit();
 }
