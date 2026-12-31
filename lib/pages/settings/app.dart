@@ -138,6 +138,7 @@ class _AppSettingsState extends State<AppSettings> {
         'Orphan image favorite caches'.tl,
       TempCleanupCategory.restoreBackups =>
         'Restore rollback backups (use caution)'.tl,
+      TempCleanupCategory.importBackups => 'Import backup folders'.tl,
       TempCleanupCategory.unregisteredLocalDirs =>
         'Unregistered local directories'.tl,
     };
@@ -145,6 +146,9 @@ class _AppSettingsState extends State<AppSettings> {
     String? categoryHint(TempCleanupCategory category) => switch (category) {
       TempCleanupCategory.restoreBackups =>
         'Kept after a failed restore for rollback. Do not delete unless your library is healthy.'
+            .tl,
+      TempCleanupCategory.importBackups =>
+        'Backups left after replacing colliding folders during copy-import. Excluded from rescanning; delete only if no longer needed.'
             .tl,
       TempCleanupCategory.unregisteredLocalDirs =>
         'Not listed in the local library. Not selected by default; choose Delete or Rescan.'
@@ -295,6 +299,7 @@ class _AppSettingsState extends State<AppSettings> {
     final hasSensitive = toDelete.any(
       (item) =>
           item.category == TempCleanupCategory.restoreBackups ||
+          item.category == TempCleanupCategory.importBackups ||
           item.category == TempCleanupCategory.unregisteredLocalDirs,
     );
     if (hasSensitive) {
@@ -303,7 +308,7 @@ class _AppSettingsState extends State<AppSettings> {
         builder: (context) => AlertDialog(
           title: Text('Confirm deleting selected items?'.tl),
           content: Text(
-            'Your selection includes restore backups or unregistered local directories. Deleted files cannot be recovered.'
+            'Your selection includes restore backups, import backup folders, or unregistered local directories. Deleted files cannot be recovered.'
                 .tl,
           ),
           actions: [

@@ -306,16 +306,85 @@ void main() {
     expect(File('$local/SameName/new.txt').existsSync(), isTrue);
     expect(committed.backupPath, isNotNull);
 
-    // Finalizing must preserve the pre-existing backup directory on disk.
+    // Finalizing must preserve the pre-existing backup directory on disk
+    // and keep the import backup marker file in place.
     await committed.finalize();
     expect(Directory(committed.backupPath!).existsSync(), isTrue);
     expect(File('${committed.backupPath!}/old.txt').existsSync(), isTrue);
+    expect(
+      File(
+        '${committed.backupPath!}/${LocalManager.importBackupMarkerFileName}',
+      ).existsSync(),
+      isTrue,
+    );
 
     await committed.rollback();
     expect(File('$local/SameName/old.txt').existsSync(), isTrue);
     expect(File('$local/SameName/new.txt').existsSync(), isFalse);
+    expect(
+      File(
+        '$local/SameName/${LocalManager.importBackupMarkerFileName}',
+      ).existsSync(),
+      isFalse,
+    );
     expect(Directory(committed.backupPath!).existsSync(), isFalse);
   });
+
+  test(
+    'scan classifies marker-tagged and legacy import backup dirs separately from unregistered dirs',
+    () async {
+      final local = LocalManager().path;
+
+      // Active sibling comic directory.
+      final activeDir = Directory('$local/SeriesA')..createSync();
+      File('${activeDir.path}/1.jpg').writeAsBytesSync([1]);
+      await LocalManager().add(
+        LocalComic(
+          id: '10',
+          title: 'SeriesA',
+          subtitle: '',
+          tags: const [],
+          directory: 'SeriesA',
+          chapters: null,
+          cover: '1.jpg',
+          comicType: ComicType.local,
+          downloadedChapters: const [],
+          createdAt: DateTime.now(),
+        ),
+        '10',
+      );
+
+      // Marker-tagged backup even with no matching sibling.
+      final markedBackup = Directory('$local/DetachedBackup')..createSync();
+      File(
+        '${markedBackup.path}/${LocalManager.importBackupMarkerFileName}',
+      ).writeAsStringSync('');
+      File('${markedBackup.path}/old.jpg').writeAsBytesSync([2]);
+
+      // Legacy *_old and suffixed *_old(1) backups with matching sibling.
+      final legacyBackup = Directory('$local/SeriesA_old')..createSync();
+      File('${legacyBackup.path}/old.jpg').writeAsBytesSync([3]);
+      final suffixedBackup = Directory('$local/SeriesA_old(1)')..createSync();
+      File('${suffixedBackup.path}/old.jpg').writeAsBytesSync([4]);
+
+      // Unrelated *_old folder with no matching sibling stays unregistered.
+      final soloOld = Directory('$local/Solo_old')..createSync();
+      File('${soloOld.path}/1.jpg').writeAsBytesSync([5]);
+
+      final report = await TempCleanup.scan();
+      final backupItems = report.byCategory(TempCleanupCategory.importBackups);
+      final unregisteredItems = report.byCategory(
+        TempCleanupCategory.unregisteredLocalDirs,
+      );
+
+      expect(
+        backupItems.map((e) => e.name).toSet(),
+        {'DetachedBackup', 'SeriesA_old', 'SeriesA_old(1)'},
+      );
+      expect(backupItems.every((e) => !e.safeByDefault), isTrue);
+      expect(unregisteredItems.map((e) => e.name).toSet(), {'Solo_old'});
+    },
+  );
 
   test('imageFavoriteCacheFileName uses codeUnits to match provider', () {
     const key = 'ImageFavorites 封面@local@1@0';

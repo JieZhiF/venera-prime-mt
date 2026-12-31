@@ -278,11 +278,48 @@ class _DirectoryStats {
 class LocalManager with ChangeNotifier {
   static const defaultLibraryFolderName = 'VeneraPrime';
 
+  static const importBackupMarkerFileName = '.venera_import_backup';
+
+  static final _importBackupDirPattern = RegExp(
+    r'^(.+)_old(?:\(\d+\))?$',
+  );
+
+  static bool isImportBackupDirectoryName(
+    String name,
+    Set<String> siblingNames,
+  ) {
+    final match = _importBackupDirPattern.firstMatch(name);
+    if (match == null) return false;
+    final base = match.group(1);
+    if (base == null || base.isEmpty) return false;
+    if (siblingNames.contains(base)) return true;
+    if (Platform.isWindows || Platform.isMacOS || Platform.isAndroid) {
+      final lowerBase = base.toLowerCase();
+      return siblingNames.any((sibling) => sibling.toLowerCase() == lowerBase);
+    }
+    return false;
+  }
+
+  static Future<bool> isImportBackupDirectory(
+    Directory dir, {
+    Set<String>? siblingNames,
+  }) async {
+    final marker = File(FilePath.join(dir.path, importBackupMarkerFileName));
+    try {
+      if (await marker.exists()) return true;
+    } catch (_) {
+      // Fall back to sibling-name matching if the marker cannot be stat'd.
+    }
+    if (siblingNames == null) return false;
+    return isImportBackupDirectoryName(dir.name, siblingNames);
+  }
+
   static const _ignoredMarkerFiles = {
     '.nomedia',
     '.ds_store',
     'thumbs.db',
     'desktop.ini',
+    importBackupMarkerFileName,
   };
 
   static bool _isIgnoredMarkerFile(String name) =>
@@ -323,6 +360,7 @@ class LocalManager with ChangeNotifier {
   Future<bool> _looksLikeExistingLibrary(Directory dir) async {
     if (!await dir.exists()) return false;
     var hasUserEntry = false;
+    final childDirs = <Directory>[];
     await for (final entity in dir.list(followLinks: false)) {
       if (_isIgnoredMarkerEntity(entity)) continue;
       hasUserEntry = true;
@@ -335,22 +373,29 @@ class LocalManager with ChangeNotifier {
         }
       } else if (entity is Directory) {
         if (entity.name.startsWith(importStagingPrefix)) continue;
-        try {
-          await for (final child in entity.list(followLinks: false)) {
-            if (child is File) {
-              final lower = child.name.toLowerCase();
-              if (lower == '.venera_download.json' ||
-                  lower == 'metadata.json' ||
-                  lower == 'comicinfo.xml' ||
-                  lower == chapterMapFileName ||
-                  lower.startsWith('cover.')) {
-                return true;
-              }
+        childDirs.add(entity);
+      }
+    }
+    final siblingDirNames = {for (final child in childDirs) child.name};
+    for (final entity in childDirs) {
+      if (await isImportBackupDirectory(entity, siblingNames: siblingDirNames)) {
+        continue;
+      }
+      try {
+        await for (final child in entity.list(followLinks: false)) {
+          if (child is File) {
+            final lower = child.name.toLowerCase();
+            if (lower == '.venera_download.json' ||
+                lower == 'metadata.json' ||
+                lower == 'comicinfo.xml' ||
+                lower == chapterMapFileName ||
+                lower.startsWith('cover.')) {
+              return true;
             }
           }
-        } catch (_) {
-          // Ignore unreadable child directories when probing heuristically.
         }
+      } catch (_) {
+        // Ignore unreadable child directories when probing heuristically.
       }
     }
     if (dir.name == defaultLibraryFolderName && hasUserEntry) {
@@ -1511,6 +1556,7 @@ class LocalManager with ChangeNotifier {
       }
     }
 
+    final candidateDirs = <Directory>[];
     await for (final entity in root.list()) {
       if (isCanceled?.call() == true) {
         return (
@@ -1524,6 +1570,24 @@ class LocalManager with ChangeNotifier {
       if (entity is! Directory ||
           entity.name.startsWith(importStagingPrefix) ||
           await _isSymlink(entity)) {
+        continue;
+      }
+      candidateDirs.add(entity);
+      await yieldFrameIfNeeded();
+    }
+
+    final siblingDirNames = {for (final dir in candidateDirs) dir.name};
+    for (final entity in candidateDirs) {
+      if (isCanceled?.call() == true) {
+        return (
+          pendingUpserts: const <LocalComic>[],
+          discovered: 0,
+          updated: 0,
+          missing: 0,
+          canceled: true,
+        );
+      }
+      if (await isImportBackupDirectory(entity, siblingNames: siblingDirNames)) {
         continue;
       }
       comicDirs.add(entity);

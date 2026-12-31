@@ -709,7 +709,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     final migrated = appdata.implicitData[_localSortNameMigrationKey] == true;
     if (!migrated) {
       final shouldMigrateToName =
-          rawSort == null || rawSort.toString() == LocalSortType.timeDesc.value;
+          rawSort == null || (rawSort is String && rawSort.trim().isEmpty);
       final resolved = shouldMigrateToName
           ? LocalSortType.name
           : LocalSortType.fromString(rawSort.toString());

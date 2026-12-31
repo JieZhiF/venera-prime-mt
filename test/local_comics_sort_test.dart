@@ -405,7 +405,7 @@ void main() {
       final prevMigrated = appdata.implicitData['local_sort_migrated_name_v1'];
       final prevMode = appdata.settings['comicDisplayMode'];
       final prevMove = appdata.settings['moveLocalComicAfterRead'];
-      appdata.implicitData['local_sort'] = LocalSortType.timeDesc.value;
+      appdata.implicitData.remove('local_sort');
       appdata.implicitData.remove('local_sort_directions');
       appdata.implicitData.remove('local_sort_migrated_name_v1');
       appdata.settings['comicDisplayMode'] = 'detailed';
@@ -497,9 +497,13 @@ void main() {
       await tester.pumpAndSettle();
       await drainPendingWrites(tester);
 
-      // One-time forced migration switches previous time_desc to name (A -> Z).
+      // One-time migration switches unset local_sort to name (A -> Z).
       expect(appdata.implicitData['local_sort'], LocalSortType.name.value);
       expect(appdata.implicitData['local_sort_migrated_name_v1'], isTrue);
+      expect(
+        appdata.implicitData['local_sort_directions']?[LocalSortField.name.value],
+        LocalSortField.name.defaultDescending,
+      );
 
       // Default Name A -> Z puts 'Read Older Download' before 'Unread Newer Download'.
       final readTopLeft = tester.getTopLeft(find.text('Read Older Download'));
@@ -580,6 +584,34 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: LocalComicsPage()));
       await tester.pumpAndSettle();
       expect(appdata.implicitData['local_sort'], LocalSortType.timeDesc.value);
+      expect(
+        tester.getTopLeft(find.text('Unread Newer Download')).dx <=
+            tester.getTopLeft(find.text('Read Older Download')).dx,
+        isTrue,
+      );
+
+      // Empty string local_sort migrates once to name with default direction.
+      appdata.implicitData.remove('local_sort_migrated_name_v1');
+      appdata.implicitData.remove('local_sort_directions');
+      appdata.implicitData['local_sort'] = '  ';
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(const MaterialApp(home: LocalComicsPage()));
+      await tester.pumpAndSettle();
+      expect(appdata.implicitData['local_sort'], LocalSortType.name.value);
+      expect(appdata.implicitData['local_sort_migrated_name_v1'], isTrue);
+      expect(
+        appdata.implicitData['local_sort_directions']?[LocalSortField.name.value],
+        LocalSortField.name.defaultDescending,
+      );
+
+      // Users who explicitly saved time_desc keep time_desc on migration.
+      appdata.implicitData.remove('local_sort_migrated_name_v1');
+      appdata.implicitData['local_sort'] = LocalSortType.timeDesc.value;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(const MaterialApp(home: LocalComicsPage()));
+      await tester.pumpAndSettle();
+      expect(appdata.implicitData['local_sort'], LocalSortType.timeDesc.value);
+      expect(appdata.implicitData['local_sort_migrated_name_v1'], isTrue);
       expect(
         tester.getTopLeft(find.text('Unread Newer Download')).dx <=
             tester.getTopLeft(find.text('Read Older Download')).dx,

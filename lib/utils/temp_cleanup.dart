@@ -16,6 +16,7 @@ enum TempCleanupCategory {
   tempCache,
   orphanImageFavorites,
   restoreBackups,
+  importBackups,
   unregisteredLocalDirs,
 }
 
@@ -110,6 +111,9 @@ class CommittedImportDir {
       if (await backupDir.exists() && !await finalDir.exists()) {
         try {
           await backupDir.rename(finalPath);
+          await File(
+            FilePath.join(finalPath, LocalManager.importBackupMarkerFileName),
+          ).deleteIgnoreError();
         } catch (e, s) {
           Log.error('Import Comic', 'Failed to restore $backupPath: $e', s);
         }
@@ -228,6 +232,16 @@ abstract final class TempCleanup {
       );
       backupPath = FilePath.join(localRoot, backupName);
       await finalDir.rename(backupPath);
+      try {
+        await File(
+          FilePath.join(backupPath, LocalManager.importBackupMarkerFileName),
+        ).writeAsString('');
+      } catch (e) {
+        Log.warning(
+          'Import Comic',
+          'Failed to write backup marker in $backupPath: $e',
+        );
+      }
     }
     try {
       await stagedDir.rename(finalPath);
@@ -235,6 +249,9 @@ abstract final class TempCleanup {
       if (backupPath != null && await Directory(backupPath).exists()) {
         try {
           await Directory(backupPath).rename(finalPath);
+          await File(
+            FilePath.join(finalPath, LocalManager.importBackupMarkerFileName),
+          ).deleteIgnoreError();
         } catch (e, s) {
           Log.error('Import Comic', 'Failed to restore $backupPath: $e', s);
         }
@@ -501,23 +518,29 @@ abstract final class TempCleanup {
             for (final task in LocalManager().downloadingTasks)
               if (task.path != null) p.canonicalize(task.path!),
           };
+          final localDirs = <Directory>[];
           await for (final entity in localRoot.list(followLinks: false)) {
             final type = FileSystemEntity.typeSync(
               entity.path,
               followLinks: false,
             );
-            if (type != FileSystemEntityType.directory) continue;
-            final name = entity.name;
-            final canonical = p.canonicalize(entity.path);
+            if (type == FileSystemEntityType.directory) {
+              localDirs.add(entity as Directory);
+            }
+          }
+          final siblingNames = <String>{for (final dir in localDirs) dir.name};
+          for (final dir in localDirs) {
+            final name = dir.name;
+            final canonical = p.canonicalize(dir.path);
             if (name.startsWith(LocalManager.importStagingPrefix)) {
               if (hasActiveImport) {
                 skipped.add(name);
                 continue;
               }
-              final stats = await _measureEntity(entity);
+              final stats = await _measureEntity(dir);
               items.add(
                 TempCleanupItem(
-                  path: entity.path,
+                  path: dir.path,
                   name: name,
                   category: TempCleanupCategory.importStaging,
                   sizeBytes: stats.$2,
@@ -534,15 +557,31 @@ abstract final class TempCleanup {
               continue;
             }
             // Leave `.venera_download.json` dirs to "Clean abandoned downloads".
-            if (await (entity as Directory)
-                .joinFile('.venera_download.json')
-                .exists()) {
+            if (await dir.joinFile('.venera_download.json').exists()) {
               continue;
             }
-            final stats = await _measureEntity(entity);
+            if (await LocalManager.isImportBackupDirectory(
+              dir,
+              siblingNames: siblingNames,
+            )) {
+              final stats = await _measureEntity(dir);
+              items.add(
+                TempCleanupItem(
+                  path: dir.path,
+                  name: name,
+                  category: TempCleanupCategory.importBackups,
+                  sizeBytes: stats.$2,
+                  fileCount: stats.$1,
+                  isDirectory: true,
+                  safeByDefault: false,
+                ),
+              );
+              continue;
+            }
+            final stats = await _measureEntity(dir);
             items.add(
               TempCleanupItem(
-                path: entity.path,
+                path: dir.path,
                 name: name,
                 category: TempCleanupCategory.unregisteredLocalDirs,
                 sizeBytes: stats.$2,
@@ -686,6 +725,7 @@ abstract final class TempCleanup {
         return !localRoot.startsWith('android://') &&
             item.name.startsWith(LocalManager.importStagingPrefix) &&
             _isStrictlyWithin(localRoot, item.path);
+      case TempCleanupCategory.importBackups:
       case TempCleanupCategory.unregisteredLocalDirs:
         if (hasActiveImport) return false;
         final localRoot = LocalManager().path;
