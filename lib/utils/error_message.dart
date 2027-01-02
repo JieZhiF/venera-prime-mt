@@ -16,7 +16,7 @@ const String _connectFailedMessage =
 final _stackFrameLine = RegExp(r'^#\d+\s');
 final _urlCredentials = RegExp(r'://[^/@\s]+@');
 final _authorizationHeader = RegExp(
-  r'(authorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?[^\s,;]+',
+  r'(authorization\s*[:=]\s*)(?:(?:bearer|basic|token|api[-_]?key)\s+)?[^\s,;]+',
   caseSensitive: false,
 );
 final _setCookieHeader = RegExp(

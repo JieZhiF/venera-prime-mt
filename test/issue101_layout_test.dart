@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera/components/components.dart';
 import 'package:venera/components/window_frame.dart';
@@ -196,6 +197,81 @@ void main() {
       await tester.pump();
 
       expect(find.text('Local · 9.1 MB'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'compact local ComicTile keeps full timestamp visible on tablet tile width',
+    (tester) async {
+      await fixture.openReader(tester, 'galleryLeftToRight');
+      await tester.pumpWidget(const SizedBox());
+      await fixture.settle(tester);
+
+      final previousMode = appdata.settings['comicDisplayMode'];
+      final previousFavBadge = appdata.settings['showFavoriteStatusOnTile'];
+      final previousHistoryBadge = appdata.settings['showHistoryStatusOnTile'];
+      appdata.settings['comicDisplayMode'] = 'detailed';
+      appdata.settings['showFavoriteStatusOnTile'] = false;
+      appdata.settings['showHistoryStatusOnTile'] = false;
+      addTearDown(() {
+        appdata.settings['comicDisplayMode'] = previousMode;
+        appdata.settings['showFavoriteStatusOnTile'] = previousFavBadge;
+        appdata.settings['showHistoryStatusOnTile'] = previousHistoryBadge;
+      });
+
+      final comic = Comic(
+        'Tablet Column Title',
+        '',
+        '1',
+        'Author',
+        const ['tag-one'],
+        '',
+        'local',
+        null,
+        null,
+      );
+
+      // Even when DefaultTextStyle carries extra letterSpacing (like Material 3
+      // bodyMedium or custom system fonts on tablets), the left timestamp must
+      // NOT be truncated when plenty of row width remains.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DefaultTextStyle(
+              style: const TextStyle(fontSize: 14, letterSpacing: 1.5),
+              child: SizedBox(
+                width: 600,
+                height: 152,
+                child: ComicTile(
+                  comic: comic,
+                  descriptionOverride: '2026-12-29 12:34',
+                  descriptionBody: 'Short description',
+                  metaTrailing: const Text(
+                    'Local · 865.35 MB',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final dateFinder = find.text('2026-12-29 12:34');
+      expect(dateFinder, findsOneWidget);
+      final renderParagraph = tester.renderObject<RenderParagraph>(dateFinder);
+      expect(renderParagraph.didExceedMaxLines, isFalse);
+
+      final trailingFinder = find.text('Local · 865.35 MB');
+      expect(trailingFinder, findsOneWidget);
+      final trailingParagraph = tester.renderObject<RenderParagraph>(
+        trailingFinder,
+      );
+      expect(trailingParagraph.didExceedMaxLines, isFalse);
       expect(tester.takeException(), isNull);
     },
   );

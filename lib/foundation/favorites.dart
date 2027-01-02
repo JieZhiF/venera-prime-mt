@@ -1415,7 +1415,6 @@ class LocalFavoritesManager with ChangeNotifier {
     var folderNames = _getFolderNamesWithDB();
     try {
       for (var comic in comics) {
-        LocalFavoriteImageProvider.delete(comic.id, comic.type.value);
         for (var folder in folderNames) {
           final table = _favoriteTable(folder);
           _db.execute(
@@ -1433,6 +1432,9 @@ class LocalFavoritesManager with ChangeNotifier {
       return;
     }
     _db.execute("COMMIT");
+    for (var comic in comics) {
+      LocalFavoriteImageProvider.delete(comic.id, comic.type.value);
+    }
     unawaited(initCounts());
     notifyListeners();
   }

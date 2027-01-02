@@ -563,8 +563,8 @@ class _BodyState extends State<_Body> {
 
   @override
   void dispose() {
-    super.dispose();
     ComicSourceManager().removeListener(updateUI);
+    super.dispose();
   }
 
   @override

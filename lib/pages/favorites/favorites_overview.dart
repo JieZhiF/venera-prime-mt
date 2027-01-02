@@ -51,7 +51,9 @@ class _FavoritesOverviewState extends State<_FavoritesOverview> {
         .map((source) => source.favoriteData!)
         .toList();
     final order = (appdata.settings['favorites'] as List).cast<String>();
+    final seen = <String>{};
     return order
+        .where(seen.add)
         .map((key) => available.where((data) => data.key == key).firstOrNull)
         .whereType<FavoriteData>()
         .toList();

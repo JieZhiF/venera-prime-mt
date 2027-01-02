@@ -474,7 +474,17 @@ class DebugPageState extends State<DebugPage> {
           title: "Reload Configs".tl,
           actionTitle: "Reload".tl,
           callback: () {
-            ComicSourceManager().reload();
+            unawaited(
+              ComicSourceManager().reload().catchError((
+                Object error,
+                StackTrace stack,
+              ) {
+                Log.error('Debug', error, stack);
+                if (mounted) {
+                  context.showMessage(message: formatUserError(error));
+                }
+              }),
+            );
           },
         ).toSliver(),
         _CallbackSetting(

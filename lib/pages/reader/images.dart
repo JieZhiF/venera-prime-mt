@@ -1191,6 +1191,8 @@ class _ContinuousModeState extends State<_ContinuousMode>
   Offset _chapterSwipeDelta = Offset.zero;
   bool _chapterNavigationPending = false;
   bool _prepareChapterUpdateScheduled = false;
+  bool _needsPrepareChapterRebuild = false;
+  int? _pendingFloatingButton;
 
   void _schedulePrepareChapterUpdate({
     required bool preparePrev,
@@ -1199,13 +1201,26 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }) {
     prepareToPrevChapter = preparePrev;
     prepareToNextChapter = prepareNext;
-    context.readerScaffold.setFloatingButton(floatingButton);
+    _needsPrepareChapterRebuild = true;
+    _scheduleFloatingButtonUpdate(floatingButton);
+  }
+
+  void _scheduleFloatingButtonUpdate(int floatingButton) {
+    _pendingFloatingButton = floatingButton;
     if (_prepareChapterUpdateScheduled) return;
     _prepareChapterUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _prepareChapterUpdateScheduled = false;
       if (!mounted) return;
-      setState(() {});
+      final pendingFloating = _pendingFloatingButton;
+      _pendingFloatingButton = null;
+      if (pendingFloating != null) {
+        context.readerScaffold.setFloatingButton(pendingFloating);
+      }
+      if (_needsPrepareChapterRebuild) {
+        _needsPrepareChapterRebuild = false;
+        setState(() {});
+      }
     });
   }
 
@@ -1479,6 +1494,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
         prepareToPrevChapter = false;
         prepareToNextChapter = false;
       });
+      _pendingFloatingButton = null;
       context.readerScaffold.setFloatingButton(0);
     }
     var isZoomedIn = (scale ?? photoViewController.scale) != 1.0;
@@ -1665,12 +1681,14 @@ class _ContinuousModeState extends State<_ContinuousMode>
               !_chapterNavigationPending &&
               (jumpToPrevChapter || prevSwipe) &&
               !reader.isFirstChapterOfGroup) {
+            _pendingFloatingButton = null;
             context.readerScaffold.setFloatingButton(0);
             _chapterNavigationPending = reader.toPrevChapter(toLastPage: true);
           } else if (!isZoomedIn &&
               !_chapterNavigationPending &&
               (jumpToNextChapter || nextSwipe) &&
               !reader.isLastChapterOfGroup) {
+            _pendingFloatingButton = null;
             context.readerScaffold.setFloatingButton(0);
             _chapterNavigationPending = reader.toNextChapter();
           }
@@ -1770,8 +1788,10 @@ class _ContinuousModeState extends State<_ContinuousMode>
                 prepareNext: false,
                 floatingButton: 0,
               );
-            } else {
-              context.readerScaffold.setFloatingButton(0);
+            } else if (context.readerScaffold.showFloatingButtonValue != 0 ||
+                (_pendingFloatingButton != null &&
+                    _pendingFloatingButton != 0)) {
+              _scheduleFloatingButtonUpdate(0);
             }
           }
         }

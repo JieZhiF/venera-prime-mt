@@ -260,7 +260,7 @@ class _AppScrollBarState extends State<AppScrollBar> {
 
   double viewHeight = 0;
 
-  final _scrollIndicatorSize = App.isDesktop ? 36.0 : 54.0;
+  final _scrollIndicatorSize = App.isDesktop ? 44.0 : 54.0;
 
   final _thumbMargin = App.isDesktop ? 8.0 : 0.0;
 

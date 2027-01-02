@@ -735,27 +735,25 @@ class _ComicDescription extends StatelessWidget {
               fontSize: 11.0,
               color: context.colorScheme.onSurface.toOpacity(0.8),
             );
-            const gap = 6.0;
-            double? leftMaxWidth;
-            if (displayDescription.isNotEmpty && constraints.hasBoundedWidth) {
-              final painter = TextPainter(
-                text: TextSpan(text: displayDescription, style: metaStyle),
-                maxLines: 1,
-                textDirection: Directionality.of(context),
-                textScaler: MediaQuery.textScalerOf(context),
-              )..layout();
-              final cap = constraints.maxWidth * 0.55;
-              leftMaxWidth = painter.width > cap ? cap : painter.width;
-              painter.dispose();
-            }
+            final gap =
+                !constraints.hasBoundedWidth || constraints.maxWidth >= 6.0
+                ? 6.0
+                : 0.0;
+            final available = constraints.hasBoundedWidth
+                ? math.max(0.0, constraints.maxWidth - gap)
+                : double.infinity;
+            final minTrailingWidth = constraints.hasBoundedWidth
+                ? math.min(available * 0.35, 48.0)
+                : 0.0;
+            final leftMaxWidth = constraints.hasBoundedWidth
+                ? math.max(0.0, available - minTrailingWidth)
+                : double.infinity;
             return Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 if (displayDescription.isNotEmpty)
                   ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: leftMaxWidth ?? double.infinity,
-                    ),
+                    constraints: BoxConstraints(maxWidth: leftMaxWidth),
                     child: Text(
                       displayDescription,
                       style: metaStyle,
@@ -764,7 +762,8 @@ class _ComicDescription extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                if (displayDescription.isNotEmpty) const SizedBox(width: gap),
+                if (displayDescription.isNotEmpty && gap > 0)
+                  SizedBox(width: gap),
                 Expanded(
                   child: Align(
                     alignment: Alignment.centerRight,
@@ -1514,6 +1513,7 @@ class ComicListState extends State<ComicList> {
           setState(() {});
         }
       });
+      return;
     }
     if (_data[page] != null || _loading[page] == true) {
       return;
@@ -1620,7 +1620,6 @@ class ComicListState extends State<ComicList> {
       );
     }
     if (_data[_page] == null) {
-      _scheduleEnsureLoaded();
       return Column(
         children: [
           if (widget.errorLeading != null) widget.errorLeading!,
@@ -1667,7 +1666,6 @@ class ComicListState extends State<ComicList> {
       );
     }
     if (_data[1] == null) {
-      _scheduleEnsureLoaded();
       return Column(
         children: [
           if (widget.errorLeading != null) widget.errorLeading!,
