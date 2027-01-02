@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert' show utf8;
+import 'dart:convert' show base64Url, utf8;
 import 'dart:io';
 import 'dart:isolate';
 
@@ -72,6 +72,41 @@ bool _isCacheChild(String candidate) {
   } catch (_) {
     return false;
   }
+}
+
+/// Extracts a human-readable directory name from a local path or an Android
+/// SAF root path (`android://tree:<base64url(content://...)>`).
+///
+/// Child entries inside a SAF tree already end with their real folder name
+/// (`android://tree:<b64>/MyComic`) and are returned unchanged via `p.basename`.
+String displayNameForDirectoryPath(String path) {
+  final base = p.basename(path);
+  if (!base.startsWith('tree:')) return base;
+  final encoded = base.substring('tree:'.length).trim();
+  if (encoded.isEmpty) return base;
+  try {
+    final decoded = utf8.decode(base64Url.decode(base64Url.normalize(encoded)));
+    final uri = Uri.tryParse(decoded);
+    final segments = uri?.pathSegments ?? const <String>[];
+    final rawDocId = segments.isNotEmpty ? segments.last : decoded;
+    final colonIndex = rawDocId.indexOf(':');
+    final relative = colonIndex >= 0
+        ? rawDocId.substring(colonIndex + 1)
+        : rawDocId;
+    final parts = relative
+        .split(RegExp(r'[/\\]'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.isNotEmpty) {
+      return parts.last;
+    }
+    if (colonIndex > 0) {
+      return rawDocId.substring(0, colonIndex);
+    }
+  } catch (_) {
+    // Fall through to raw base name if the segment is not a valid SAF tree ID.
+  }
+  return base;
 }
 
 extension FileSystemEntityExt on FileSystemEntity {

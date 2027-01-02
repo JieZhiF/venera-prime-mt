@@ -790,7 +790,7 @@ class ImportComic {
     bool Function()? isCancelled,
   }) async {
     if (isCancelled?.call() == true) return null;
-    var name = title ?? directory.name;
+    var name = title ?? displayNameForDirectoryPath(directory.path);
     if (LocalManager().findByName(name) != null) {
       Log.info("Import Comic", "Comic already exists: $name");
       return null;
@@ -955,7 +955,7 @@ class ImportComic {
           }
           final targetName = allocateUniqueImportDirName(
             destPath,
-            Directory(c.directory).name,
+            displayNameForDirectoryPath(c.directory),
             usedTargetNames,
           );
           final stagedPath = TempCleanup.allocateStagingDirPath(
