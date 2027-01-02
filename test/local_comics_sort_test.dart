@@ -338,6 +338,26 @@ void main() {
         expect(local.getComics(LocalSortType.timeDesc).last.id, '2');
         local.remove('6', ComicType.local);
 
+        // When Date direction is timeAsc (Old->New), 'start' moves to visual top
+        // (timeAsc.first) and 'end' moves to visual bottom (timeAsc.last).
+        final prevSort = appdata.implicitData['local_sort'];
+        appdata.implicitData['local_sort'] = LocalSortType.timeAsc.value;
+        try {
+          appdata.settings['moveLocalComicAfterRead'] = 'start';
+          local.onRead('4', ComicType.local);
+          expect(local.getComics(LocalSortType.timeAsc).first.id, '4');
+
+          appdata.settings['moveLocalComicAfterRead'] = 'end';
+          local.onRead('1', ComicType.local);
+          expect(local.getComics(LocalSortType.timeAsc).last.id, '1');
+        } finally {
+          if (prevSort == null) {
+            appdata.implicitData.remove('local_sort');
+          } else {
+            appdata.implicitData['local_sort'] = prevSort;
+          }
+        }
+
         // Deleting a comic removes its order records across all fields and compacts positions.
         local.library.saveSortOrder(LocalSortField.name.value, const [
           (id: '1', comicType: 0, pinned: false),
@@ -516,10 +536,19 @@ void main() {
       );
 
       // Card shows createdAt, NOT history read time.
-      expect(find.text(History.formatTime(readCreatedTime)), findsOneWidget);
-      expect(find.text(History.formatTime(readHistoryTime)), findsNothing);
-      expect(find.text('Archive note'), findsOneWidget);
-      expect(find.text(History.formatTime(unreadTime)), findsOneWidget);
+      expect(
+        find.textContaining(History.formatTime(readCreatedTime)),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(History.formatTime(readHistoryTime)),
+        findsNothing,
+      );
+      expect(find.textContaining('Archive note'), findsOneWidget);
+      expect(
+        find.textContaining(History.formatTime(unreadTime)),
+        findsOneWidget,
+      );
 
       // "..." menu shows "Adjust current sort order" instead of "Custom order".
       await tester.tap(find.byType(MenuButton).first);
@@ -529,36 +558,40 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
 
-      // Sort dialog has 3 rows: Date, Name (selected), Size with direction toggle on re-tap.
+      // Sort dialog splits each row into two parts: field label (Date/Name/Size)
+      // and direction chip (New → Old / A → Z / Large → Small).
       await tester.tap(find.byIcon(Icons.sort));
       await tester.pumpAndSettle();
-      final dateY = tester.getTopLeft(find.text('Date - New → Old')).dy;
-      final nameY = tester.getTopLeft(find.text('Name - A → Z')).dy;
-      final sizeY = tester.getTopLeft(find.text('Size - Large → Small')).dy;
+      final dateY = tester.getTopLeft(find.text('Date')).dy;
+      final nameY = tester.getTopLeft(find.text('Name')).dy;
+      final sizeY = tester.getTopLeft(find.text('Size')).dy;
       expect(dateY, lessThan(nameY));
       expect(nameY, lessThan(sizeY));
+      expect(find.text('New → Old'), findsOneWidget);
+      expect(find.text('A → Z'), findsOneWidget);
+      expect(find.text('Large → Small'), findsOneWidget);
 
-      // Re-tapping currently selected Name flips direction to Z -> A.
+      // Re-tapping currently selected Name row flips direction to Z -> A.
       await tester.tap(find.byKey(const ValueKey('local-sort-name')));
       await tester.pumpAndSettle();
-      expect(find.text('Name - Z → A'), findsOneWidget);
+      expect(find.text('Z → A'), findsOneWidget);
 
-      // Tapping unselected Date selects Date WITHOUT flipping its direction.
+      // Tapping unselected Date row selects Date WITHOUT flipping its direction.
       await tester.tap(find.byKey(const ValueKey('local-sort-date')));
       await tester.pumpAndSettle();
-      expect(find.text('Date - New → Old'), findsOneWidget);
+      expect(find.text('New → Old'), findsOneWidget);
       // Name remembered Z -> A.
-      expect(find.text('Name - Z → A'), findsOneWidget);
+      expect(find.text('Z → A'), findsOneWidget);
 
-      // Re-tapping selected Date flips to Old -> New.
-      await tester.tap(find.byKey(const ValueKey('local-sort-date')));
+      // Tapping the direction pill directly selects Date and flips to Old -> New.
+      await tester.tap(find.byKey(const ValueKey('local-sort-dir-date')));
       await tester.pumpAndSettle();
-      expect(find.text('Date - Old → New'), findsOneWidget);
+      expect(find.text('Old → New'), findsOneWidget);
 
       // Switch back to Name (keeps Z -> A) and confirm.
       await tester.tap(find.byKey(const ValueKey('local-sort-name')));
       await tester.pumpAndSettle();
-      expect(find.text('Name - Z → A'), findsOneWidget);
+      expect(find.text('Z → A'), findsOneWidget);
 
       // Confirm persists both local_sort and local_sort_directions.
       await tester.tap(find.text('Confirm'));

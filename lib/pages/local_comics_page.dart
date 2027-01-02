@@ -712,14 +712,18 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     return dirs;
   }
 
-  String _sortOptionLabel(LocalSortField field, bool descending) =>
+  String _sortFieldLabel(LocalSortField field) => switch (field) {
+    LocalSortField.date => 'Date'.tl,
+    LocalSortField.name => 'Name'.tl,
+    LocalSortField.size => 'Size'.tl,
+  };
+
+  String _sortDirectionLabel(LocalSortField field, bool descending) =>
       switch (field) {
-        LocalSortField.date =>
-          descending ? 'Date - New → Old'.tl : 'Date - Old → New'.tl,
-        LocalSortField.name =>
-          descending ? 'Name - Z → A'.tl : 'Name - A → Z'.tl,
+        LocalSortField.date => descending ? 'New → Old'.tl : 'Old → New'.tl,
+        LocalSortField.name => descending ? 'Z → A'.tl : 'A → Z'.tl,
         LocalSortField.size =>
-          descending ? 'Size - Large → Small'.tl : 'Size - Small → Large'.tl,
+          descending ? 'Large → Small'.tl : 'Small → Large'.tl,
       };
 
   LocalSortType _resolveInitialSortType() {
@@ -785,25 +789,75 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (final field in LocalSortField.values)
-                    ListTile(
-                      key: ValueKey('local-sort-${field.value}'),
-                      leading: Icon(
-                        draftField == field
-                            ? Icons.radio_button_checked
-                            : Icons.radio_button_unchecked,
-                        color: draftField == field
-                            ? Theme.of(context).colorScheme.primary
-                            : null,
-                      ),
-                      title: Text(_sortOptionLabel(field, draftDirs[field]!)),
-                      onTap: () {
-                        setDialogState(() {
-                          if (draftField == field) {
-                            draftDirs[field] = !draftDirs[field]!;
-                          } else {
-                            draftField = field;
-                          }
-                        });
+                    Builder(
+                      builder: (context) {
+                        final selected = draftField == field;
+                        final colorScheme = Theme.of(context).colorScheme;
+                        final directionLabel = _sortDirectionLabel(
+                          field,
+                          draftDirs[field]!,
+                        );
+                        return ListTile(
+                          key: ValueKey('local-sort-${field.value}'),
+                          leading: Icon(
+                            selected
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_unchecked,
+                            color: selected ? colorScheme.primary : null,
+                          ),
+                          title: Text(
+                            _sortFieldLabel(field),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Semantics(
+                            button: true,
+                            label: '${_sortFieldLabel(field)} $directionLabel',
+                            child: Material(
+                              color: selected
+                                  ? colorScheme.primaryContainer
+                                  : colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(999),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: ValueKey('local-sort-dir-${field.value}'),
+                                onTap: () {
+                                  setDialogState(() {
+                                    draftField = field;
+                                    draftDirs[field] = !draftDirs[field]!;
+                                  });
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  child: Text(
+                                    directionLabel,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: selected
+                                          ? colorScheme.onPrimaryContainer
+                                          : colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          onTap: () {
+                            setDialogState(() {
+                              if (draftField == field) {
+                                draftDirs[field] = !draftDirs[field]!;
+                              } else {
+                                draftField = field;
+                              }
+                            });
+                          },
+                        );
                       },
                     ),
                 ],
@@ -1325,15 +1379,12 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           SliverGridComics(
             descriptionBuilder: (c) {
               final comic = c as LocalComic;
-              return History.formatTime(comic.createdAt);
-            },
-            descriptionBodyBuilder: (c) {
-              final comic = c as LocalComic;
+              final timeText = History.formatTime(comic.createdAt);
               return comic.descriptionText.isEmpty
-                  ? null
-                  : comic.descriptionText;
+                  ? timeText
+                  : '$timeText\n${comic.descriptionText}';
             },
-            metaTrailingBuilder: (c) {
+            itemWrapper: (c, child) {
               final comic = c as LocalComic;
               final source =
                   comic.comicType.comicSource?.name ??
@@ -1343,27 +1394,26 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                                 isUnknownSourceKey(comic.sourceKey)
                             ? ''
                             : comic.sourceKey));
-              return FutureBuilder<int>(
-                future: _sizeFutureFor(comic),
-                builder: (context, snapshot) {
-                  final sizeText = snapshot.hasData
-                      ? bytesToReadableString(snapshot.data!)
-                      : snapshot.hasError
-                      ? "Unavailable".tl
-                      : "…";
-                  final style = DefaultTextStyle.of(context).style;
-                  final fullText = source.isEmpty
-                      ? sizeText
-                      : '$source · $sizeText';
-                  return Text(
-                    fullText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    softWrap: false,
-                    textAlign: TextAlign.right,
-                    style: style,
-                  );
-                },
+              return Column(
+                children: [
+                  Expanded(child: child),
+                  FutureBuilder<int>(
+                    future: _sizeFutureFor(comic),
+                    builder: (context, snapshot) {
+                      final sizeText = snapshot.hasData
+                          ? bytesToReadableString(snapshot.data!)
+                          : snapshot.hasError
+                          ? "Unavailable".tl
+                          : "…";
+                      return Text(
+                        source.isEmpty ? sizeText : '$source · $sizeText',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall,
+                      );
+                    },
+                  ),
+                ],
               );
             },
             comics: comics,

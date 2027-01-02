@@ -1086,12 +1086,18 @@ class _ReorderComicsPageState extends State<_ReorderComicsPage> {
   @override
   Widget build(BuildContext context) {
     final useCompactList = context.width < changePoint;
-    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    final rowHeight = textScale > 1.2
-        ? 96.0
-        : textScale > 1.05
-        ? 92.0
-        : 88.0;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final lineHeightFactor = max(
+      1.5,
+      DefaultTextStyle.of(context).style.height ?? 1.5,
+    );
+    final titleLineHeight = textScaler.scale(14) * lineHeightFactor;
+    final metaLineHeight = textScaler.scale(12) * lineHeightFactor;
+    final minContentHeight = max(
+      64.0,
+      titleLineHeight * 2 + 4.0 + metaLineHeight,
+    );
+    final rowHeight = max(88.0, minContentHeight + 20.0);
     final type = appdata.settings['comicDisplayMode'];
     final tiles = useCompactList
         ? comics.map((e) => _buildCompactTile(context, e)).toList()

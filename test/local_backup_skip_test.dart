@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera/foundation/app.dart';
+import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/local.dart';
 import 'package:venera/utils/translations.dart';
 
@@ -109,6 +110,55 @@ void main() {
         expect(dirs, isNot(contains('foo_old')));
         expect(dirs, isNot(contains('foo_old(1)')));
         expect(dirs, isNot(contains('marked_backup')));
+      } finally {
+        manager.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('LocalManager.refresh keeps already-registered unmarked *_old comic', () async {
+      final dir = await Directory.systemTemp.createTemp('venera-known-old-');
+      App.dataPath = dir.path;
+      _mockPathProvider(dir.path);
+      final manager = LocalManager();
+      manager.close();
+      await manager.init();
+      try {
+        final root = Directory(manager.path);
+        await _createComicDir(root, 'foo');
+        await _createComicDir(root, 'foo_old');
+
+        // Register foo_old as a real comic before refresh scans sibling foo.
+        await manager.add(
+          LocalComic(
+            id: 'known-old',
+            title: 'Known Old Comic',
+            subtitle: '',
+            tags: const [],
+            directory: 'foo_old',
+            chapters: null,
+            cover: '1.png',
+            comicType: ComicType.local,
+            downloadedChapters: const [],
+            createdAt: DateTime(2026, 1, 1),
+          ),
+        );
+        // Write updated metadata so the test proves refresh actually rescanned
+        // foo_old rather than merely leaving the stale DB row untouched.
+        await File('${root.path}/foo_old/metadata.json').writeAsString(
+          '{"title":"Updated Old Comic"}',
+        );
+
+        await manager.refresh();
+        final dirs = manager
+            .getComics(LocalSortType.name)
+            .map((comic) => comic.directory)
+            .toSet();
+        expect(dirs, containsAll(['foo', 'foo_old']));
+        expect(
+          manager.find('known-old', ComicType.local)?.title,
+          'Updated Old Comic',
+        );
       } finally {
         manager.close();
         await dir.delete(recursive: true);

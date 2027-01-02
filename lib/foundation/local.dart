@@ -1337,6 +1337,18 @@ class LocalManager with ChangeNotifier {
     notifyListeners();
   }
 
+  bool _isDateSortDescending() {
+    final rawSort = appdata.implicitData['local_sort'];
+    if (rawSort == LocalSortType.timeAsc.value) return false;
+    if (rawSort == LocalSortType.timeDesc.value) return true;
+    final rawDirs = appdata.implicitData['local_sort_directions'];
+    if (rawDirs is Map) {
+      final dateDir = rawDirs[LocalSortField.date.value];
+      if (dateDir is bool) return dateDir;
+    }
+    return LocalSortField.date.defaultDescending;
+  }
+
   /// Moves a read comic to the start or end of the Date manual order when
   /// enabled by `moveLocalComicAfterRead`. Never modifies `createdAt`, card
   /// date, reading history, or Name/Size orders.
@@ -1352,7 +1364,10 @@ class LocalManager with ChangeNotifier {
     );
     if (targetIndex == -1) return;
     final moved = canonical.removeAt(targetIndex);
-    if (mode == 'start') {
+    final canonicalAtStart = _isDateSortDescending()
+        ? mode == 'start'
+        : mode == 'end';
+    if (canonicalAtStart) {
       canonical.insert(0, moved);
     } else {
       canonical.add(moved);
@@ -1575,6 +1590,14 @@ class LocalManager with ChangeNotifier {
       await yieldFrameIfNeeded();
     }
 
+    final allExisting = getComics(LocalSortType.timeDesc).where((comic) {
+      if (!ignoreRelativeExisting) return true;
+      return comic.directory.contains('/') || comic.directory.contains('\\');
+    }).toList();
+    final known = <String, LocalComic>{
+      for (final comic in allExisting)
+        path_utils.canonicalize(comic.baseDir): comic,
+    };
     final siblingDirNames = {for (final dir in candidateDirs) dir.name};
     for (final entity in candidateDirs) {
       if (isCanceled?.call() == true) {
@@ -1586,14 +1609,16 @@ class LocalManager with ChangeNotifier {
           canceled: true,
         );
       }
+      final canonical = path_utils.canonicalize(entity.path);
+      final isKnown = known.containsKey(canonical);
       if (await isImportBackupDirectory(
         entity,
-        siblingNames: siblingDirNames,
+        siblingNames: isKnown ? null : siblingDirNames,
       )) {
         continue;
       }
       comicDirs.add(entity);
-      seenCanonicalDirs.add(path_utils.canonicalize(entity.path));
+      seenCanonicalDirs.add(canonical);
       await yieldFrameIfNeeded();
     }
 
@@ -1603,14 +1628,6 @@ class LocalManager with ChangeNotifier {
     var discovered = 0;
     var updated = 0;
     var missing = 0;
-    final allExisting = getComics(LocalSortType.timeDesc).where((comic) {
-      if (!ignoreRelativeExisting) return true;
-      return comic.directory.contains('/') || comic.directory.contains('\\');
-    }).toList();
-    final known = <String, LocalComic>{
-      for (final comic in allExisting)
-        path_utils.canonicalize(comic.baseDir): comic,
-    };
     final knownByTitleOrDir = <String, String>{};
     for (final comic in allExisting) {
       knownByTitleOrDir.putIfAbsent(comic.title, () => comic.id);
