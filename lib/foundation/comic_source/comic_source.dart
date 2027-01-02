@@ -157,6 +157,7 @@ class ComicSourceManager with ChangeNotifier, Init {
       _sources.firstWhereOrNull((element) => element.key.hashCode == key);
 
   Future<void> _loadQueue = Future<void>.value();
+  Set<String>? _removedKeysDuringLoad;
 
   Future<T> _enqueueLoad<T>(Future<T> Function() action) {
     final previous = _loadQueue;
@@ -169,15 +170,30 @@ class ComicSourceManager with ChangeNotifier, Init {
     });
   }
 
-  void _disposeLoadedSources() {
-    for (final source in _sources) {
-      disposeComicSourceRuntime(source);
+  void _disposeLoadedSources({Set<ComicSource>? only}) {
+    if (only == null) {
+      for (final source in _sources) {
+        disposeComicSourceRuntime(source);
+      }
+      _sources.clear();
+      return;
     }
-    _sources.clear();
+    final remaining = <ComicSource>[];
+    for (final source in _sources) {
+      if (only.contains(source)) {
+        disposeComicSourceRuntime(source);
+      } else {
+        remaining.add(source);
+      }
+    }
+    _sources
+      ..clear()
+      ..addAll(remaining);
   }
 
   void _addLoadedSource(ComicSource source) {
-    if (find(source.key) != null) {
+    if (_removedKeysDuringLoad?.contains(source.key) == true ||
+        find(source.key) != null) {
       disposeComicSourceRuntime(source);
       return;
     }
@@ -187,11 +203,30 @@ class ComicSourceManager with ChangeNotifier, Init {
   @override
   Future<void> ensureInit() => _enqueueLoad(super.ensureInit);
 
+  Future<T> _withRemovedKeyTracker<T>(
+    Future<T> Function(Set<String> removedKeys) action,
+  ) async {
+    final removedKeys = <String>{};
+    _removedKeysDuringLoad = removedKeys;
+    try {
+      return await action(removedKeys);
+    } finally {
+      if (identical(_removedKeysDuringLoad, removedKeys)) {
+        _removedKeysDuringLoad = null;
+      }
+    }
+  }
+
   @override
   @protected
-  Future<void> doInit() async {
+  Future<void> doInit() =>
+      _withRemovedKeyTracker((_) => _loadSources(clearExisting: true));
+
+  Future<void> _loadSources({required bool clearExisting}) async {
     ComicSourceLibraryManager.migrateLegacy();
-    _disposeLoadedSources();
+    if (clearExisting) {
+      _disposeLoadedSources();
+    }
     final path = "${App.dataPath}/comic_source";
     if (!(await Directory(path).exists())) {
       await Directory(path).create(recursive: true);
@@ -260,21 +295,43 @@ class ComicSourceManager with ChangeNotifier, Init {
     notifyListeners();
   }
 
-  Future reload({bool sync = false}) {
-    return _enqueueLoad(() async {
-      await JsEngine().ensureInit();
-      _disposeLoadedSources();
-      JsEngine().runCode("ComicSource.sources = {};");
-      await doInit();
-      completeInit();
-      if (_initializationState == _ComicSourceInitializationState.error) {
-        _initializationState = _ComicSourceInitializationState.ready;
+  Future reload({bool sync = false}) async {
+    var mutated = false;
+    try {
+      await _enqueueLoad(
+        () => _withRemovedKeyTracker((_) async {
+          final sourcesBeforeAwait = Set<ComicSource>.identity()
+            ..addAll(_sources);
+          await JsEngine().ensureInit();
+          _disposeLoadedSources(only: sourcesBeforeAwait);
+          mutated = true;
+          final addedDuringAwait = _sources
+              .where((source) => !sourcesBeforeAwait.contains(source))
+              .map((source) => source.key)
+              .toList();
+          if (addedDuringAwait.isEmpty) {
+            JsEngine().runCode("ComicSource.sources = {};");
+          } else {
+            final keepJson = jsonEncode(addedDuringAwait);
+            JsEngine().runCode(
+              "(() => { const keep = new Set($keepJson); for (const k of Object.keys(ComicSource.sources || {})) { if (!keep.has(k)) delete ComicSource.sources[k]; } })();",
+            );
+          }
+          await _loadSources(clearExisting: false);
+          completeInit();
+          if (_initializationState == _ComicSourceInitializationState.error) {
+            _initializationState = _ComicSourceInitializationState.ready;
+          }
+        }),
+      );
+    } finally {
+      if (mutated) {
+        notifyListeners();
       }
-      notifyListeners();
-      if (sync) {
-        DataSync.instance?.onDataChanged();
-      }
-    });
+    }
+    if (sync) {
+      DataSync.instance?.onDataChanged();
+    }
   }
 
   void add(
@@ -282,6 +339,7 @@ class ComicSourceManager with ChangeNotifier, Init {
     String? originLibraryId,
     String? sourceFileName,
   }) {
+    _removedKeysDuringLoad?.remove(source.key);
     final existingIndex = _sources.indexWhere(
       (element) => element.key == source.key,
     );
@@ -306,6 +364,7 @@ class ComicSourceManager with ChangeNotifier, Init {
   }
 
   void remove(String key) {
+    _removedKeysDuringLoad?.add(key);
     final removed = _sources.where((element) => element.key == key).toList();
     _sources.removeWhere((element) => element.key == key);
     for (final source in removed) {
@@ -368,6 +427,7 @@ class ComicSourceManager with ChangeNotifier, Init {
   }
 
   void replace(ComicSource source) {
+    _removedKeysDuringLoad?.remove(source.key);
     final index = _sources.indexWhere((element) => element.key == source.key);
     if (index < 0) {
       _sources.add(source);

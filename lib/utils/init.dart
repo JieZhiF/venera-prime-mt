@@ -30,6 +30,7 @@ abstract mixin class Init {
   @protected
   void completeInit() {
     _isInit = true;
+    _initializing = null;
   }
 
   @visibleForTesting

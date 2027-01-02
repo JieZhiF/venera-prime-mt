@@ -161,6 +161,9 @@ void _releaseStartupSourceInitGate() {
 Future<void> _scheduleStartupComicSourcesInitialization({
   bool waitForFirstFrame = true,
 }) {
+  if (_comicSourcesInitialization.isInitialized) {
+    return Future<void>.value();
+  }
   ComicSourceManager().markInitializing();
   _releaseStartupSourceInitGate();
   final gate = Completer<void>();
