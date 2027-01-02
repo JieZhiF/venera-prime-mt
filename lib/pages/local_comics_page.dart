@@ -29,6 +29,23 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 enum LocalFavoriteFilter { all, favorited, notFavorited }
 
+enum _LocalCardLayout {
+  auto('auto', 'Auto (wide classic)'),
+  compact('compact', 'Compact'),
+  classic('classic', 'Classic');
+
+  const _LocalCardLayout(this.storageValue, this.label);
+
+  final String storageValue;
+  final String label;
+
+  static _LocalCardLayout fromStorage(Object? raw) => switch (raw) {
+    'compact' => _LocalCardLayout.compact,
+    'classic' => _LocalCardLayout.classic,
+    _ => _LocalCardLayout.auto,
+  };
+}
+
 const _favoriteFilterOptions = [
   (filter: LocalFavoriteFilter.all, suffix: 'all', label: 'All'),
   (
@@ -1128,6 +1145,9 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         int.tryParse('${appdata.implicitData['localCategoryColumns']}')
             ?.clamp(-1, 4) ??
         0;
+    final cardLayoutMode = _LocalCardLayout.fromStorage(
+      appdata.implicitData['localCardLayout'],
+    );
     List<Widget> normalActions = [
       MenuButton(
         entries: [
@@ -1163,6 +1183,26 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                   onClick: () {
                     setState(
                       () => appdata.implicitData['localCategoryColumns'] = i,
+                    );
+                    appdata.writeImplicitData();
+                  },
+                ),
+            ],
+          ),
+          MenuEntry(
+            key: const ValueKey('local-card-layout-menu'),
+            icon: Icons.view_agenda_outlined,
+            text: 'Card layout'.tl,
+            subEntries: [
+              for (final option in _LocalCardLayout.values)
+                MenuEntry(
+                  key: ValueKey('local-card-layout-${option.storageValue}'),
+                  text: option.label.tl,
+                  checked: cardLayoutMode == option,
+                  onClick: () {
+                    setState(
+                      () => appdata.implicitData['localCardLayout'] =
+                          option.storageValue,
                     );
                     appdata.writeImplicitData();
                   },
@@ -1376,111 +1416,140 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
               ),
             ),
           ),
-          SliverGridComics(
-            descriptionBuilder: (c) {
-              final comic = c as LocalComic;
-              final timeText = History.formatTime(comic.createdAt);
-              return comic.descriptionText.isEmpty
-                  ? timeText
-                  : '$timeText\n${comic.descriptionText}';
-            },
-            itemWrapper: (c, child) {
-              final comic = c as LocalComic;
-              final source =
-                  comic.comicType.comicSource?.name ??
-                  (comic.comicType == ComicType.local
-                      ? 'Local'.tl
-                      : (!ComicSourceManager().isReady ||
-                                isUnknownSourceKey(comic.sourceKey)
-                            ? ''
-                            : comic.sourceKey));
-              return Column(
-                children: [
-                  Expanded(child: child),
-                  FutureBuilder<int>(
-                    future: _sizeFutureFor(comic),
-                    builder: (context, snapshot) {
-                      final sizeText = snapshot.hasData
-                          ? bytesToReadableString(snapshot.data!)
-                          : snapshot.hasError
-                          ? "Unavailable".tl
-                          : "…";
-                      return Text(
-                        source.isEmpty ? sizeText : '$source · $sizeText',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall,
-                      );
-                    },
-                  ),
-                ],
+          SliverLayoutBuilder(
+            builder: (context, constraints) {
+              final useBriefMode =
+                  appdata.settings['comicDisplayMode'] == 'brief';
+              final cardWidth = SliverGridDelegateWithComics.detailedCardWidth(
+                constraints.crossAxisExtent,
               );
-            },
-            comics: comics,
-            selections: selectedComics,
-            onLongPressed: (c, heroID) {
-              setState(() {
-                multiSelectMode = true;
-                selectedComics[c as LocalComic] = true;
-              });
-            },
-            onTap: (c, heroID) {
-              if (multiSelectMode) {
-                setState(() {
-                  if (selectedComics.containsKey(c as LocalComic)) {
-                    selectedComics.remove(c);
-                  } else {
-                    selectedComics[c] = true;
+              final useClassicLayout =
+                  !useBriefMode &&
+                  (cardLayoutMode == _LocalCardLayout.classic ||
+                      (cardLayoutMode == _LocalCardLayout.auto &&
+                          cardWidth > 540));
+              return SliverGridComics(
+                descriptionBuilder: (c) {
+                  final comic = c as LocalComic;
+                  final timeText = History.formatTime(comic.createdAt);
+                  if (useClassicLayout && comic.descriptionText.isNotEmpty) {
+                    return '$timeText\n${comic.descriptionText}';
                   }
-                  if (selectedComics.isEmpty) {
-                    multiSelectMode = false;
-                  }
-                });
-              } else {
-                // prevent dirty data
-                var comic = LocalManager().find(
-                  c.id,
-                  (c as LocalComic).comicType,
-                );
-                if (comic != null) _openComic(comic);
-              }
-            },
-            menuBuilder: (c) {
-              return [
-                MenuEntry(
-                  icon: Icons.drive_file_move_outline,
-                  text: 'Move to folder'.tl,
-                  onClick: () => _moveComics([c as LocalComic]),
-                ),
-                MenuEntry(
-                  icon: Icons.playlist_add_check_outlined,
-                  text: 'Rebuild chapter index'.tl,
-                  onClick: () => _rebuildChapterIndex([c as LocalComic]),
-                ),
-                MenuEntry(
-                  icon: Icons.folder_open,
-                  text: "Open Folder".tl,
-                  onClick: () {
-                    openComicFolder(c as LocalComic);
-                  },
-                ),
-                MenuEntry(
-                  icon: Icons.delete,
-                  text: "Delete".tl,
-                  onClick: () {
-                    deleteComics([c as LocalComic]).then((value) {
-                      if (!mounted) return;
-                      if (value && multiSelectMode) {
-                        setState(() {
-                          multiSelectMode = false;
-                          selectedComics.clear();
-                        });
+                  return timeText;
+                },
+                descriptionBodyBuilder: useClassicLayout
+                    ? null
+                    : (c) {
+                        final comic = c as LocalComic;
+                        return comic.descriptionText.isEmpty
+                            ? null
+                            : comic.descriptionText;
+                      },
+                metaTrailingBuilder: useClassicLayout
+                    ? null
+                    : (c) => _buildLocalMeta(
+                        c as LocalComic,
+                        (context, source, sizeText) => _CompactLocalMetaRow(
+                          left: '',
+                          secondary: source,
+                          primary: sizeText,
+                          expand: false,
+                        ),
+                      ),
+                metaRowBuilder: useClassicLayout
+                    ? null
+                    : (context, c, timeText, metaStyle) => _buildLocalMeta(
+                        c as LocalComic,
+                        (context, source, sizeText) => _CompactLocalMetaRow(
+                          left: timeText,
+                          secondary: source,
+                          primary: sizeText,
+                          style: metaStyle,
+                        ),
+                      ),
+                itemWrapper: useClassicLayout
+                    ? (c, child) => Column(
+                        children: [
+                          Expanded(child: child),
+                          _buildLocalMeta(
+                            c as LocalComic,
+                            (context, source, sizeText) => Text(
+                              source.isEmpty ? sizeText : '$source · $sizeText',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          ),
+                        ],
+                      )
+                    : null,
+                comics: comics,
+                selections: selectedComics,
+                onLongPressed: (c, heroID) {
+                  setState(() {
+                    multiSelectMode = true;
+                    selectedComics[c as LocalComic] = true;
+                  });
+                },
+                onTap: (c, heroID) {
+                  if (multiSelectMode) {
+                    setState(() {
+                      if (selectedComics.containsKey(c as LocalComic)) {
+                        selectedComics.remove(c);
+                      } else {
+                        selectedComics[c] = true;
+                      }
+                      if (selectedComics.isEmpty) {
+                        multiSelectMode = false;
                       }
                     });
-                  },
-                ),
-                ...exportActions([c as LocalComic]),
-              ];
+                  } else {
+                    // prevent dirty data
+                    var comic = LocalManager().find(
+                      c.id,
+                      (c as LocalComic).comicType,
+                    );
+                    if (comic != null) _openComic(comic);
+                  }
+                },
+                menuBuilder: (c) {
+                  return [
+                    MenuEntry(
+                      icon: Icons.drive_file_move_outline,
+                      text: 'Move to folder'.tl,
+                      onClick: () => _moveComics([c as LocalComic]),
+                    ),
+                    MenuEntry(
+                      icon: Icons.playlist_add_check_outlined,
+                      text: 'Rebuild chapter index'.tl,
+                      onClick: () => _rebuildChapterIndex([c as LocalComic]),
+                    ),
+                    MenuEntry(
+                      icon: Icons.folder_open,
+                      text: "Open Folder".tl,
+                      onClick: () {
+                        openComicFolder(c as LocalComic);
+                      },
+                    ),
+                    MenuEntry(
+                      icon: Icons.delete,
+                      text: "Delete".tl,
+                      onClick: () {
+                        deleteComics([c as LocalComic]).then((value) {
+                          if (!mounted) return;
+                          if (value && multiSelectMode) {
+                            setState(() {
+                              multiSelectMode = false;
+                              selectedComics.clear();
+                            });
+                          }
+                        });
+                      },
+                    ),
+                    ...exportActions([c as LocalComic]),
+                  ];
+                },
+              );
             },
           ),
         ],
@@ -1665,6 +1734,239 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       await staging?.deleteIgnoreError(recursive: true);
       controller.close();
     }
+  }
+
+  Widget _buildLocalMeta(
+    LocalComic comic,
+    Widget Function(BuildContext context, String source, String sizeText)
+    builder,
+  ) {
+    final source = _localComicSourceLabel(comic);
+    return FutureBuilder<int>(
+      future: _sizeFutureFor(comic),
+      builder: (context, snapshot) =>
+          builder(context, source, _formatSizeSnapshot(snapshot)),
+    );
+  }
+
+  String _localComicSourceLabel(LocalComic comic) =>
+      comic.comicType.comicSource?.name ??
+      (comic.comicType == ComicType.local
+          ? 'Local'.tl
+          : (!ComicSourceManager().isReady ||
+                    isUnknownSourceKey(comic.sourceKey)
+                ? ''
+                : comic.sourceKey));
+
+  String _formatSizeSnapshot(AsyncSnapshot<int> snapshot) => snapshot.hasData
+      ? bytesToReadableString(snapshot.data!)
+      : snapshot.hasError
+      ? "Unavailable".tl
+      : "…";
+}
+
+/// Renders optional [left] text alongside `secondary · primary`, prioritizing
+/// full [primary] width first, then [left], then [secondary]. Drops the
+/// separator when [secondary] has no meaningful room.
+class _CompactLocalMetaRow extends StatelessWidget {
+  const _CompactLocalMetaRow({
+    required this.left,
+    required this.secondary,
+    required this.primary,
+    this.style,
+    this.expand = true,
+  });
+
+  final String left;
+  final String secondary;
+  final String primary;
+  final TextStyle? style;
+  final bool expand;
+
+  Widget _buildSpacedRow(String trailing, TextStyle effectiveStyle) {
+    return Row(
+      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (left.isNotEmpty)
+          Text(left, style: effectiveStyle, maxLines: 1, softWrap: false),
+        if (expand) const Spacer(),
+        if (!expand && left.isNotEmpty) const SizedBox(width: 6),
+        Text(
+          trailing,
+          style: effectiveStyle,
+          maxLines: 1,
+          softWrap: false,
+          textAlign: TextAlign.right,
+        ),
+      ],
+    );
+  }
+
+  double _measureWidth(
+    String text,
+    TextStyle effectiveStyle,
+    TextDirection textDirection,
+    TextScaler textScaler,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: effectiveStyle),
+      maxLines: 1,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    );
+    try {
+      painter.layout();
+      return painter.width.ceilToDouble();
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveStyle = DefaultTextStyle.of(context).style.merge(style);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final fullTrailing = secondary.isEmpty ? primary : '$secondary · $primary';
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedWidth) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (left.isNotEmpty) ...[
+                Text(left, style: effectiveStyle, maxLines: 1, softWrap: false),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                fullTrailing,
+                style: effectiveStyle,
+                maxLines: 1,
+                softWrap: false,
+              ),
+            ],
+          );
+        }
+
+        final maxWidth = constraints.maxWidth;
+        final gap = (left.isEmpty || maxWidth < 6.0) ? 0.0 : 6.0;
+        final leftW = left.isEmpty
+            ? 0.0
+            : _measureWidth(left, effectiveStyle, textDirection, textScaler);
+        final primaryW = _measureWidth(
+          primary,
+          effectiveStyle,
+          textDirection,
+          textScaler,
+        );
+        final sepW = secondary.isEmpty
+            ? 0.0
+            : _measureWidth(' · ', effectiveStyle, textDirection, textScaler);
+        final secondaryW = secondary.isEmpty
+            ? 0.0
+            : _measureWidth(
+                secondary,
+                effectiveStyle,
+                textDirection,
+                textScaler,
+              );
+        final fullTrailingW = secondary.isEmpty
+            ? primaryW
+            : secondaryW + sepW + primaryW;
+
+        // 1. Everything fits with full timestamp, source, and size.
+        if (leftW + gap + fullTrailingW <= maxWidth) {
+          return _buildSpacedRow(fullTrailing, effectiveStyle);
+        }
+
+        // 2. Timestamp + full size fit; ellipsize source or drop separator.
+        if (leftW + gap + primaryW <= maxWidth) {
+          final availForSec = maxWidth - leftW - gap - primaryW - sepW;
+          if (secondary.isNotEmpty && availForSec >= 12.0) {
+            final trailing = Row(
+              mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Flexible(
+                  child: Text(
+                    secondary,
+                    style: effectiveStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                  ),
+                ),
+                Text(
+                  ' · $primary',
+                  style: effectiveStyle,
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ],
+            );
+            return Row(
+              mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (left.isNotEmpty) ...[
+                  Text(
+                    left,
+                    style: effectiveStyle,
+                    maxLines: 1,
+                    softWrap: false,
+                  ),
+                  SizedBox(width: gap),
+                ],
+                expand ? Expanded(child: trailing) : Flexible(child: trailing),
+              ],
+            );
+          }
+          return _buildSpacedRow(primary, effectiveStyle);
+        }
+
+        // 3. Tight width / large font: prioritize full size, compress timestamp.
+        if (primaryW + gap <= maxWidth) {
+          final leftMax = maxWidth - gap - primaryW;
+          if (left.isNotEmpty && leftMax >= 12.0) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Text(
+                    left,
+                    style: effectiveStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                  ),
+                ),
+                SizedBox(width: gap),
+                Text(
+                  primary,
+                  style: effectiveStyle,
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ],
+            );
+          }
+        }
+
+        return Align(
+          alignment: Alignment.centerRight,
+          widthFactor: expand ? null : 1.0,
+          child: Text(
+            primary,
+            style: effectiveStyle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            softWrap: false,
+          ),
+        );
+      },
+    );
   }
 }
 

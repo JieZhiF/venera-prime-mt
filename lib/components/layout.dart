@@ -98,19 +98,28 @@ class SliverGridDelegateWithComics extends SliverGridDelegate {
     }
   }
 
+  static const double detailedMinCrossAxisExtent = 360;
+
+  static double detailedCardWidth(double crossAxisExtent) {
+    final crossItems = math.max(
+      1,
+      crossAxisExtent ~/ detailedMinCrossAxisExtent,
+    );
+    return crossAxisExtent / crossItems;
+  }
+
   SliverGridLayout getDetailedModeLayout(
       SliverConstraints constraints, double scale) {
-    const minCrossAxisExtent = 360;
     final itemHeight = 152 * scale;
     final width = constraints.crossAxisExtent;
-    var crossItems = width ~/ minCrossAxisExtent;
-    crossItems = math.max(1, crossItems);
+    final crossItems = math.max(1, width ~/ detailedMinCrossAxisExtent);
+    final cardWidth = width / crossItems;
     return SliverGridRegularTileLayout(
         crossAxisCount: crossItems,
         mainAxisStride: itemHeight,
-        crossAxisStride: width / crossItems,
+        crossAxisStride: cardWidth,
         childMainAxisExtent: itemHeight,
-        childCrossAxisExtent: width / crossItems,
+        childCrossAxisExtent: cardWidth,
         reverseCrossAxis: false);
   }
 

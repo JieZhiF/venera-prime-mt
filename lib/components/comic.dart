@@ -54,6 +54,21 @@ ImageProvider? _findImageProvider(Comic comic) {
   return image;
 }
 
+typedef ComicMetaRowBuilder =
+    Widget Function(
+      BuildContext context,
+      String description,
+      TextStyle metaStyle,
+    );
+
+typedef SliverComicMetaRowBuilder =
+    Widget Function(
+      BuildContext context,
+      Comic comic,
+      String description,
+      TextStyle metaStyle,
+    );
+
 class ComicTile extends StatelessWidget {
   const ComicTile({
     super.key,
@@ -63,6 +78,7 @@ class ComicTile extends StatelessWidget {
     this.descriptionOverride,
     this.descriptionBody,
     this.metaTrailing,
+    this.metaRowBuilder,
     this.menuOptions,
     this.onTap,
     this.onLongPressed,
@@ -78,13 +94,18 @@ class ComicTile extends StatelessWidget {
   final String? descriptionOverride;
 
   /// Optional description body rendered below the compact meta row when
-  /// [metaTrailing] is provided.
+  /// [metaTrailing] or [metaRowBuilder] is provided.
   final String? descriptionBody;
 
   /// Optional trailing widget placed on the same meta row as
   /// [descriptionOverride]. When non-null, detailed mode switches to the
   /// compact layout without flexible `Expanded`/`Spacer` whitespace.
   final Widget? metaTrailing;
+
+  /// Optional builder replacing the compact detailed-mode meta row so callers
+  /// can prioritize segments (for example, keeping file size readable before
+  /// source and timestamp). In brief mode [metaTrailing] is still used.
+  final ComicMetaRowBuilder? metaRowBuilder;
 
   String get _effectiveDescription => descriptionOverride ?? comic.description;
 
@@ -329,6 +350,7 @@ class ComicTile extends StatelessWidget {
                     description: _effectiveDescription,
                     descriptionBody: descriptionBody,
                     metaTrailing: metaTrailing,
+                    metaRowBuilder: metaRowBuilder,
                     badge: badge ?? comic.language,
                     tags: comic.tags,
                     maxLines: 2,
@@ -622,6 +644,7 @@ class _ComicDescription extends StatelessWidget {
     required this.enableTranslate,
     this.descriptionBody,
     this.metaTrailing,
+    this.metaRowBuilder,
     this.badge,
     this.maxLines = 2,
     this.tags,
@@ -633,6 +656,7 @@ class _ComicDescription extends StatelessWidget {
   final String description;
   final String? descriptionBody;
   final Widget? metaTrailing;
+  final ComicMetaRowBuilder? metaRowBuilder;
   final String? badge;
   final List<String>? tags;
   final int maxLines;
@@ -680,7 +704,7 @@ class _ComicDescription extends StatelessWidget {
     required bool enableTranslate,
   }) {
     final body = descriptionBody?.trim().displayText ?? '';
-    return Column(
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
@@ -731,10 +755,12 @@ class _ComicDescription extends StatelessWidget {
         const SizedBox(height: 4),
         LayoutBuilder(
           builder: (context, constraints) {
-            final metaStyle = TextStyle(
-              fontSize: 11.0,
-              color: context.colorScheme.onSurface.toOpacity(0.8),
+            final metaStyle = DefaultTextStyle.of(context).style.merge(
+              const TextStyle(fontSize: 12.0),
             );
+            if (metaRowBuilder != null) {
+              return metaRowBuilder!(context, displayDescription, metaStyle);
+            }
             final gap =
                 !constraints.hasBoundedWidth || constraints.maxWidth >= 6.0
                 ? 6.0
@@ -743,7 +769,10 @@ class _ComicDescription extends StatelessWidget {
                 ? math.max(0.0, constraints.maxWidth - gap)
                 : double.infinity;
             final minTrailingWidth = constraints.hasBoundedWidth
-                ? math.min(available * 0.35, 48.0)
+                ? math.min(
+                    available * 0.45,
+                    MediaQuery.textScalerOf(context).scale(72.0),
+                  )
                 : 0.0;
             final leftMaxWidth = constraints.hasBoundedWidth
                 ? math.max(0.0, available - minTrailingWidth)
@@ -791,6 +820,28 @@ class _ComicDescription extends StatelessWidget {
           ),
       ],
     );
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final textScale = MediaQuery.textScalerOf(context)
+            .scale(1.0)
+            .clamp(1.0, 1.35);
+        final maxContentWidth = 460.0 * textScale;
+        if (!outerConstraints.hasBoundedWidth ||
+            outerConstraints.maxWidth <= maxContentWidth) {
+          return content;
+        }
+        return Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: maxContentWidth,
+            height: outerConstraints.hasBoundedHeight
+                ? outerConstraints.maxHeight
+                : null,
+            child: content,
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -804,7 +855,7 @@ class _ComicDescription extends StatelessWidget {
         .toList();
     var enableTranslate =
         App.locale.languageCode == 'zh' && this.enableTranslate;
-    if (metaTrailing != null) {
+    if (metaTrailing != null || metaRowBuilder != null) {
       return _buildCompactLayout(
         context,
         displayTitle: displayTitle,
@@ -1001,6 +1052,7 @@ class SliverGridComics extends StatefulWidget {
     this.descriptionBuilder,
     this.descriptionBodyBuilder,
     this.metaTrailingBuilder,
+    this.metaRowBuilder,
     this.menuBuilder,
     this.onTap,
     this.onLongPressed,
@@ -1028,6 +1080,9 @@ class SliverGridComics extends StatefulWidget {
   /// Optional trailing widget rendered on the same meta row as
   /// [descriptionBuilder].
   final Widget Function(Comic)? metaTrailingBuilder;
+
+  /// Optional builder replacing the compact detailed-mode meta row.
+  final SliverComicMetaRowBuilder? metaRowBuilder;
 
   final List<MenuEntry> Function(Comic)? menuBuilder;
 
@@ -1112,6 +1167,7 @@ class _SliverGridComicsState extends State<SliverGridComics> {
       descriptionBuilder: widget.descriptionBuilder,
       descriptionBodyBuilder: widget.descriptionBodyBuilder,
       metaTrailingBuilder: widget.metaTrailingBuilder,
+      metaRowBuilder: widget.metaRowBuilder,
       menuBuilder: widget.menuBuilder,
       onTap: widget.onTap,
       onLongPressed: widget.onLongPressed,
@@ -1128,6 +1184,7 @@ class _SliverGridComics extends StatelessWidget {
     this.descriptionBuilder,
     this.descriptionBodyBuilder,
     this.metaTrailingBuilder,
+    this.metaRowBuilder,
     this.menuBuilder,
     this.onTap,
     this.onLongPressed,
@@ -1153,6 +1210,8 @@ class _SliverGridComics extends StatelessWidget {
 
   final Widget Function(Comic)? metaTrailingBuilder;
 
+  final SliverComicMetaRowBuilder? metaRowBuilder;
+
   final List<MenuEntry> Function(Comic)? menuBuilder;
 
   final void Function(Comic, int heroID)? onTap;
@@ -1166,10 +1225,18 @@ class _SliverGridComics extends StatelessWidget {
         if (index == comics.length - 1) {
           onLastItemBuild?.call();
         }
+        final useBriefMode = appdata.settings['comicDisplayMode'] == 'brief';
         var badge = badgeBuilder?.call(comics[index]);
         var description = descriptionBuilder?.call(comics[index]);
         var descriptionBody = descriptionBodyBuilder?.call(comics[index]);
-        var metaTrailing = metaTrailingBuilder?.call(comics[index]);
+        var metaTrailing =
+            useBriefMode || metaRowBuilder == null
+            ? metaTrailingBuilder?.call(comics[index])
+            : null;
+        final rowBuilder = !useBriefMode && metaRowBuilder != null
+            ? (BuildContext ctx, String desc, TextStyle metaStyle) =>
+                  metaRowBuilder!(ctx, comics[index], desc, metaStyle)
+            : null;
         var isSelected = selection == null
             ? false
             : selection![comics[index]] ?? false;
@@ -1179,6 +1246,7 @@ class _SliverGridComics extends StatelessWidget {
           descriptionOverride: description,
           descriptionBody: descriptionBody,
           metaTrailing: metaTrailing,
+          metaRowBuilder: rowBuilder,
           menuOptions: menuBuilder?.call(comics[index]),
           onTap: onTap != null
               ? () => onTap!(comics[index], heroIDs[index])
