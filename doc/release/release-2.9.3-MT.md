@@ -22,7 +22,22 @@
   - 每个漫画源使用独立 `JsEngine.createIsolated` 运行时，并在 Dart 侧绑死 `sourceKey`。解析时只实例化一次源类；构造函数可通过 `this.key` 读写自己的数据，随后再收紧到对应源。Cookie 域名按 `url` + `loginWithWebview.url` + 可选 `allowedCookieDomains` 观察告警，当前仍允许未声明主机。剪贴板保持默认拒绝。
   - 继续修复 Foundation、网络、工具、组件、阅读器、页面、收藏与设置中的 P2 问题，包括收藏计数、历史分组字段、下载封面原子写入、代理字符串解析、探索页按 `(sourceKey, page.title)` 建键、本地体积失败仅在显式刷新时重试，以及窗口关闭仅在 `windowManager.close()` 失败时 `exit(0)`。
   - 复查后继续修复：Windows 分享临时文件保留到分享目标读取完成；未加载漫画源的探索页设置不会在打开筛选框后被写丢；压缩包大小探测在服务器忽略 Range 时立即取消响应流；并发 JS `dart:io` 请求复用同一 Dio；章节导航会检查同一 URL 的全部缓存变体；自定义图片处理函数在仍有页面使用时不会被提前释放。
-  - 版本号升级为 `2.9.3-MT+293`。Android 分包 `versionCode` 继续沿用 `2.9.2-MT` 的 ABI 分段规则，保证高于已发布的 `22922` / `12921`。
+- **漫画源重复加载修复与并发复查（`f818115` + 工作区修复）**：
+  - `f818115`：串行化初始化/重载队列并按 `key` 去重；`lib/utils/init.dart` 在 `completeInit()` 中重置 `_initializing = null`。
+  - 工作区复查修复：`lib/foundation/comic_source/comic_source.dart` 将 `notifyListeners()` 与 `DataSync.instance?.onDataChanged()` 移出 `_enqueueLoad()`（通过 `mutated` 标志保证部分失败后仍通知监听器并保留原异常）；`await JsEngine().ensureInit()` 期间通过 `add()` 新增的源不会被处置或从 JS `ComicSource.sources` 清除；抽出 `_withRemovedKeyTracker` 防止加载期间 `remove(key)` 的源被回填复活。
+- **阶段二 P2 漏项与启动门禁修复（工作区）**：
+  - `lib/init.dart`：`_comicSourcesInitialization.isInitialized` 为 `true` 时提前返回，避免重复 `markInitializing()`。
+  - `lib/foundation/favorites.dart`：`batchDeleteComicsInAllFolders()` 移至 `COMMIT` 后再删除本地收藏封面。
+  - `lib/utils/error_message.dart`：`_authorizationHeader` 脱敏规则补充 `token` 与 `api[-_]?key`。
+  - `lib/components/comic.dart`：移除构建期 `_scheduleEnsureLoaded()` 并补齐 `loadPage`/`loadNext` 均为空时的 `return;`；修复 `_ComicDescription` 紧凑元信息行宽计算（移除裸 `TextPainter` 测量及 `0.55` 比例上限，并在 `maxWidth < 6.0` 时省略间距）。
+  - `lib/components/scroll.dart`：桌面端 `_scrollIndicatorSize` 由 `36.0` 调至 `44.0`。
+  - `lib/pages/reader/images.dart`：`_ContinuousModeState` 将 `setFloatingButton()` 延迟至 post-frame（配合 `_needsPrepareChapterRebuild` / `_pendingFloatingButton`）。
+  - `lib/pages/comic_source_page.dart`：`ComicSourceManager().removeListener(updateUI)` 移至 `super.dispose()` 之前。
+  - `lib/pages/favorites/favorites_overview.dart`：对 `appdata.settings['favorites']` 键列表去重（`seen.add`）。
+  - `lib/pages/settings/debug.dart`：手动 `ComicSourceManager().reload()` 包裹 `unawaited(...catchError(...))`，记录 `Log.error` 并弹出提示。
+- **版本号与工具链**：
+  - `6fe6bf2`：`.fvmrc` 固定 Flutter 版本为 `3.50.4`。
+  - 版本号保持为 `2.9.3-MT+293`。Android 分包 `versionCode` 继续沿用 `2.9.2-MT` 的 ABI 分段规则，保证高于已发布的 `22922` / `12921`。
 
 ### Issue 后续修复与改进（`51c7571..c6e9b34`）
 
@@ -32,6 +47,16 @@
 - **Issue #99 导入暂存清理与 `*_old` 备份隔离（`c369c74`、`c6e9b34`）**：
   - `c369c74`：分阶段导入清理，以及紧凑卡片与排序改进（#101）。
   - `c6e9b34`：复制导入替换同名目录后写入 `.venera_import_backup` 标记（重命名失败或 `CommittedImportDir.rollback()` 时自动删除）；`LocalManager.refresh()` 与 `_looksLikeExistingLibrary()` 跳过带标记目录及同级存在 `<base>` 的 `<base>_old` / `<base>_old(<n>)` 备份目录（避免误伤独立存在的 `*_old` 漫画）；清理界面新增 `TempCleanupCategory.importBackups`（`safeByDefault: false`，删除需二次确认），不计入也不参与「重新扫描入库」；补齐 `zh_CN` / `zh_TW` 词条。
+- **Issue #100 / #99 / #101 后续修复与界面调整（工作区）**：
+  - `lib/foundation/local.dart`：新增 `_isDateSortDescending()`（优先级：`local_sort` 的 `time_asc`/`time_desc` > `local_sort_directions['date']` > 默认值），在 `timeAsc` 模式下反转 `onRead()` 的移动方向；`_scanLibraryDirectory()` 对已登记入库的目录豁免无标记 `<base>_old` 启发式（带 `.venera_import_backup` 标记的目录仍跳过）。
+  - `lib/pages/favorites/local_favorites_page.dart`：`_ReorderComicsPage` 的 `rowHeight` 改按 `MediaQuery.textScalerOf(context)` 与 `DefaultTextStyle` 行高动态计算（下限 `88.0`）。
+  - `lib/pages/local_comics_page.dart` & `assets/translation.json`：排序弹窗拆分为左侧字段名（时间 / 名称 / 体积）与右侧可点击方向胶囊（`New → Old` / `Old → New`、`A → Z` / `Z → A`、`Large → Small` / `Small → Large`），补齐 `zh_CN` / `zh_TW` 词条；恢复 `v2.8.9` 本地漫画卡片布局（时间置于描述区并保留 #100 的 `createdAt` 语义，来源与体积移回 `itemWrapper` 底部独立一行）。
+- **Android SAF 单目录导入名称修复（工作区）**：
+  - `lib/utils/io.dart` & `lib/utils/import_comic.dart`：新增 `displayNameForDirectoryPath()` 解码 `android://tree:<base64url(content://...)>` SAF 根路径（普通路径与 SAF 子目录保持不变），修复单目录导入标题及复制目标目录名显示为 `tree:<base64url>` 的问题。已导入的旧条目不会自动重命名，需删除后重新导入。
+- **文档目录与测试维护（工作区）**：
+  - `doc/` 根目录下的 66 个文件拆分为 `doc/guide/`（4）、`doc/release/`（48）、`doc/audit/`（14），并同步更新仓库内引用（`AGENTS.md`、`README.md`、`tool/check_version.py`、`test/release_workflow_test.dart`、`integration_test/saf_crash_probe.dart` 及相关文档）。
+  - `test/reading_statistics_test.dart`：将硬编码的 `2026-01-01` / `2026-01-02` 改为基于 `DateTime.now()` 的相对本地日期，修复跨年失败。
+  - 新增 `test/saf_directory_display_name_test.dart`，并补充 `comic_source_load_dedup_test.dart`、`local_backup_skip_test.dart`、`issue101_layout_test.dart`、`local_comics_sort_test.dart` 回归用例。
 - **阅读器与 CI**：
   - `3314dee`、`362dd3d`：图库模式相邻页复用 `PhotoViewController` 并封装控制器与缩放状态。
   - `101809f`：Android 构建 CI 升级 JDK 至 21 以适配 AGP 9 lint。
@@ -47,15 +72,17 @@
 
 ## 验证范围
 
-- **静态分析**（Flutter `3.50.4`）：本轮修改与新增 Dart 文件检查为 0 error、0 warning（仅既有 `deprecated_member_use` 等 `info`）。
+- **静态分析**（Flutter `3.50.4`）：本轮全部 26 个修改与新增 Dart 文件 `dart analyze` 为 0 error、0 warning（12 条既有 `deprecated_member_use` `info`）。
 - **自动化测试**（模拟数据与临时目录）：
-  - 全量 `flutter test --no-pub`：**845** 通过，**16** 跳过。
-  - `PRIME_NATIVE_ZIP_TEST=1 flutter test --no-pub test/data_backup_test.dart`：**2/2** 通过。
-- **尚未验证**：Android 正式包构建结果见本次本地构建记录；真机覆盖安装、`flutter_secure_storage` 的 Android Keystore / Linux keyring 迁移、WebDAV 真实账户同步、以及 `armeabi-v7a` 真机安装尚未执行。GitHub CLI 当前未登录，历史 issue 的 OPEN/CLOSED 状态未在本次重新核对，因此未列入历史待确认表。`x86_64`、iOS、macOS、Windows、Linux 未构建。
+  - `2.9.3-MT+293` 全量 `flutter test --no-pub --reporter=compact`：**859** 通过，**16** 跳过，**0** 失败（`03:31`，`All other tests passed!`）。
+  - `PRIME_NATIVE_ZIP_TEST=1 flutter test --no-pub test/data_backup_test.dart`：**2/2** 通过（先前验证，本轮未改动备份逻辑）。
+- **尚未验证**：本轮尚未在 `2.9.3-MT` 版本号下重新执行发布构建（平板无线调试排查冷启动黑屏时使用的是临时 `2.9.5-MT` AOT Release 包）；`tool/check_version.py` 的 `VERSION_PATTERN` 暂未包含 `-MT` 后缀；真机覆盖安装、`flutter_secure_storage` 的 Android Keystore / Linux keyring 迁移、WebDAV 真实账户同步、以及 `armeabi-v7a` 真机安装尚未执行。GitHub CLI 当前未登录，历史 issue 的 OPEN/CLOSED 状态未在本次重新核对，因此未列入历史待确认表。`x86_64`、iOS、macOS、Windows、Linux 未构建。
 
 ## AI 参与披露
 
 - **AI 模型**：`Gemini Helium (High)`。
-- **参与范围**：`bde455d`、`bf3d87c`、`c6e9b34` 的代码审查、问题修复、Option A 安全加固、简繁词条补全、独立核验测试、Issue 回复与本草稿文档编写。
+- **参与范围**：`bde455d`、`bf3d87c`、`c6e9b34` 的代码审查、问题修复、Option A 安全加固、简繁词条补全、独立核验测试、Issue 回复；本轮工作区复查修复（`f818115` 并发/重入修复、阶段二 P2 漏项、#100/#99/#101 后续修复、排序弹窗拆分与 `v2.8.9` 卡片布局恢复、SAF `tree:` 目录名解码、`reading_statistics_test` 跨年修复、`doc/` 目录拆分）、版本回退对齐与本草稿文档更新。
 - **AI 模型**：`Grok 4.7`。
 - **参与范围**：按源独立 JS 运行时接线、P2/P3 与复查缺陷修复、自动化测试、版本号与本说明更新，以及本地 Android 构建核验。
+- **AI 模型**：`DeepSeek`（`deepseek-flash`，具体版本未提供）。
+- **参与范围**：`6fe6bf2` 将 `.fvmrc` 的 Flutter 版本由 `3.41.4` 改为 `3.50.4`。
