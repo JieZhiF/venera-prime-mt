@@ -16,6 +16,9 @@ void main() {
     final manager = ReadingStatisticsManager();
     manager.close();
     await manager.init();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = DateTime(today.year, today.month, today.day - 1);
     manager.recordSession(
       comic: const Comic(
         'Statistics comic',
@@ -28,12 +31,19 @@ void main() {
         null,
         null,
       ),
-      startedAt: DateTime(2026, 1, 1, 23, 59, 50),
-      endedAt: DateTime(2026, 1, 2, 0, 0, 10),
+      startedAt: DateTime(
+        yesterday.year,
+        yesterday.month,
+        yesterday.day,
+        23,
+        59,
+        50,
+      ),
+      endedAt: DateTime(today.year, today.month, today.day, 0, 0, 10),
     );
 
-    expect(manager.durationForDay(DateTime(2026, 1, 1)), 10);
-    expect(manager.durationForDay(DateTime(2026, 1, 2)), 10);
+    expect(manager.durationForDay(yesterday), 10);
+    expect(manager.durationForDay(today), 10);
     expect(manager.totalDuration(), 20);
     expect(manager.recent(days: 365), hasLength(2));
 
