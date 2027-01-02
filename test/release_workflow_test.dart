@@ -67,7 +67,7 @@ void main() {
     expect(runtimeVersion, pubspecVersion);
 
     final releaseNotes = File(
-      'doc/release-$pubspecVersion.md',
+      'doc/release/release-$pubspecVersion.md',
     ).readAsLinesSync();
     expect(releaseNotes.first, '# Venera Prime $pubspecVersion');
 

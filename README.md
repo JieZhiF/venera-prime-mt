@@ -31,7 +31,7 @@ Use [Issues](https://github.com/venera-app/venera-prime/issues/new/choose) to re
 4. Build for your platform: e.g. `flutter build apk`
 
 ## Create a new comic source
-See [Comic Source](doc/comic_source.md)
+See [Comic Source](doc/guide/comic_source.md)
 
 ## Thanks
 
@@ -41,5 +41,5 @@ See [Comic Source](doc/comic_source.md)
 The Chinese translation of the manga tags is from this project.
 
 ## Headless Mode
-See [Headless Doc](doc/headless_doc.md)
+See [Headless Doc](doc/guide/headless_doc.md)
 

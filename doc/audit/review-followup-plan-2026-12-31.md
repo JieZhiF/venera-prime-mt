@@ -8,7 +8,7 @@
 - **`bde455d`**：修复全部 **15 个 P0** 与 **7 个首批高影响 P1**。
 - **`bf3d87c`**：修复剩余 **P1** 问题，并完成 **Option A1/A2/A3** 安全加固（`JsIpcScope`/`createIsolated`/剪贴板默认拒绝/`computeSandbox`、`flutter_secure_storage` 迁移与 `saveDataWithoutSync`、WebDAV 同步排除 `cookie.db` 并剥离 `account`）。
 - **`c6e9b34`**：收窄 **#100** `_resolveInitialSortType()` 迁移范围（仅迁 `null`/空值，保留显式 `time_desc`）；修复 **#99** `*_old` 导入备份不参与重新扫描入库（`.venera_import_backup` 标记、`refresh()` 跳过、`TempCleanupCategory.importBackups` 独立分类与 `zh_CN`/`zh_TW` 词条）。
-- **本地未提交文档更新**：`doc/release-2.9.3-MT.md`、`doc/import_comic.md`、`doc/js_api.md`、`doc/comic_source.md` 与本计划文件。
+- **本地未提交文档更新**：`doc/release/release-2.9.3-MT.md`、`doc/guide/import_comic.md`、`doc/guide/js_api.md`、`doc/guide/comic_source.md` 与本计划文件。
 
 ---
 
@@ -25,7 +25,7 @@
   - 构建 Android 双 ABI Release APK（`arm64-v8a` / `armeabi-v7a`），核验签名、版本码与原生库清单。
   - Linux 端确认 `libsecret-1-0` / `libsecret-1-dev` 及 `org.freedesktop.Secret` 可用性，验证 `flutter_secure_storage` 写入/读取/keyring 不可用降级。
   - 真机覆盖安装验证：旧明文 `account` 迁移至安全存储且重新登录按钮可用、WebDAV 同步包不含 `cookie.db`/`account` 且恢复时保留本地会话、#100 显式 `time_desc` 保留、#99 `*_old` 备份被 `refresh()` 跳过且清理界面独立展示。
-- [ ] **确认并提交文档改动**（`doc/release-2.9.3-MT.md` 等）后再推进 `v2.9.3-MT` 发布。
+- [ ] **确认并提交文档改动**（`doc/release/release-2.9.3-MT.md` 等）后再推进 `v2.9.3-MT` 发布。
 
 ---
 

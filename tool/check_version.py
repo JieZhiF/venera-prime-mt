@@ -40,7 +40,7 @@ if runtime_version != pubspec_base_version:
         f"pubspec.yaml={pubspec_version}, app.dart={runtime_version}"
     )
 
-release_notes_path = ROOT / "doc" / f"release-{pubspec_base_version}.md"
+release_notes_path = ROOT / "doc" / "release" / f"release-{pubspec_base_version}.md"
 if not release_notes_path.is_file():
     fail(
         "Missing release notes: "
@@ -86,4 +86,4 @@ if output_path:
     with open(output_path, "a", encoding="utf-8") as output:
         output.write(f"version={pubspec_base_version}\n")
         output.write(f"tag=v{pubspec_base_version}\n")
-        output.write(f"notes=doc/release-{pubspec_base_version}.md\n")
+        output.write(f"notes=doc/release/release-{pubspec_base_version}.md\n")
